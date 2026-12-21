@@ -97,6 +97,27 @@ void TapeEngine::setLoopOutHere()
     }
 }
 
+void TapeEngine::setLoopPoints (int64_t newIn, int64_t newOut)
+{
+    const auto maxSample = tapeLength - 4;
+    newIn  = juce::jlimit<int64_t> (0, maxSample, newIn);
+    newOut = juce::jlimit<int64_t> (0, maxSample, newOut);
+    if (newIn > newOut)
+        std::swap (newIn, newOut);
+
+    loopIn = newIn;
+    loopOut = newOut;
+    loopEdited = true;
+}
+
+void TapeEngine::locateTo (double tapeSample)
+{
+    if (recordEngaged)
+        return;
+    locateRequest = juce::jlimit (0.0, (double) (tapeLength - 4), tapeSample);
+    rtzActive = false;
+}
+
 bool TapeEngine::hasValidLoop() const
 {
     const auto i = loopIn.load(), o = loopOut.load();
@@ -138,12 +159,88 @@ bool TapeEngine::eraseTrack (int index)
         std::fill (ch, ch + n, 0.0f);
 
     tr.extent = 0;
+    ++tr.audioGeneration;
 
     int64_t hw = 0;
     for (auto& t : tracks)
         hw = std::max (hw, t.extent.load());
     highWater = hw;
     return true;
+}
+
+//==============================================================================
+void TapeEngine::beginSwap()
+{
+    mode = Mode::stopped;
+    recordEngaged = false;
+    rtzActive = false;
+    swapping = true;
+
+    // Wait until a callback has started after the flag was set: callbacks are serialised,
+    // so any block that was mid-flight has then finished. Give up if no device is running.
+    if (! audioRunning)
+        return;
+
+    const auto seen = callbackCount.load();
+    const auto deadline = juce::Time::getMillisecondCounter() + 250;
+    while (callbackCount.load() == seen && juce::Time::getMillisecondCounter() < deadline)
+        juce::Thread::sleep (2);
+}
+
+void TapeEngine::clearAllAudio()
+{
+    jassert (swapping);
+    for (int t = 0; t < numTracks; ++t)
+    {
+        auto& tr = tracks[(size_t) t];
+        const auto n = std::min (tapeLength, tr.extent.load() + 4);
+        for (auto* ch : tape[(size_t) t])
+            std::fill (ch, ch + n, 0.0f);
+        tr.extent = 0;
+        ++tr.audioGeneration;
+    }
+    highWater = 0;
+}
+
+void TapeEngine::setTrackExtent (int t, int64_t lastSample)
+{
+    tracks[(size_t) t].extent = lastSample;
+    int64_t hw = 0;
+    for (auto& tr : tracks)
+        hw = std::max (hw, tr.extent.load());
+    highWater = hw;
+}
+
+void TapeEngine::setTransportDirect (double position, double zero, int64_t in, int64_t out)
+{
+    jassert (swapping);
+    pos = juce::jlimit (0.0, (double) (tapeLength - 4), position);
+    publishedPos = pos;
+    curSpeed = 0.0;
+    publishedSpeed = 0.0;
+    writeHeadSynced = false;
+    xfadeLeft = 0;
+    zeroPos = zero;
+    loopIn = in;
+    loopOut = out;
+}
+
+void TapeEngine::resetMixer()
+{
+    for (auto& tr : tracks)
+    {
+        tr.armed = false;
+        tr.muted = false;
+        tr.stereo = false;
+        tr.level = 0.8f;
+        tr.pan = 0.0f;
+    }
+    for (int t = 0; t < numTracks; ++t)
+        tracks[(size_t) t].inputChannel = t;
+    varispeed = 0.0;
+    loopEnabled = false;
+    soundOnSound = false;
+    overdubKeep = 1.0f;
 }
 
 //==============================================================================
@@ -157,6 +254,7 @@ float TapeEngine::readHermite (const float* d, double position) const noexcept
 
 void TapeEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
+    audioRunning = true;
     deviceRate = device->getCurrentSampleRate();
     deviceLatencySamples = (double) (device->getInputLatencyInSamples() + device->getOutputLatencyInSamples());
 }
@@ -168,6 +266,10 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     for (int c = 0; c < numOut; ++c)
         if (out[c] != nullptr)
             juce::FloatVectorOperations::clear (out[c], numSamples);
+
+    ++callbackCount;
+    if (swapping.load())
+        return;   // a tape is being loaded/saved: silence, don't touch the tape
 
     const double devRate = deviceRate.load();
     const double devToTape = tapeRate / devRate;
@@ -190,24 +292,43 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     const double latency = deviceLatencySamples.load() + userLatencyMs.load() * 0.001 * devRate;
 
     const float master = masterLevel.load();
+    const bool softwareMonitoring = monitorInputs.load();
     const float recStep = (float) (1.0 / (0.005 * devRate));   // 5 ms punch ramps
     const bool rtz = rtzActive.load();
     const double zero = zeroPos.load();
     const auto lastPos = (double) (tapeLength - 4);
 
-    if (const auto req = locateRequest.exchange (-1.0); req >= 0.0)
+    const int xfadeSamples = juce::jmax (1, (int) (0.005 * devRate));   // 5 ms crossfade on jumps
+
+    // Crossfade from the old position so jumps while the tape is moving don't click.
+    auto jumpTo = [&] (double target)
     {
-        pos = req;
+        if (std::abs (curSpeed) > 0.01)
+        {
+            xfadePos = pos;
+            xfadeLeft = xfadeLen = xfadeSamples;
+        }
+        else
+        {
+            xfadeLeft = 0;
+        }
+        pos = target;
         writeHeadSynced = false;
-        xfadeLeft = 0;
-    }
+    };
+
+    if (const auto req = locateRequest.exchange (-1.0); req >= 0.0)
+        jumpTo (req);
 
     const bool loopOn = loopEnabled.load() && hasValidLoop();
     const double loopStart = (double) loopIn.load(), loopEnd = (double) loopOut.load();
     const double loopLen = loopEnd - loopStart;
     const bool sos = soundOnSound.load();
     const float keep = sos ? overdubKeep.load() : 0.0f;
-    const int xfadeSamples = juce::jmax (1, (int) (0.005 * devRate));   // 5 ms loop-jump crossfade
+
+    // The loop was resized/moved under a playing tape and the playhead is now outside it:
+    // go back to the loop start, as the wrap would have.
+    if (loopEdited.exchange (false) && loopOn && m == Mode::playing && (pos >= loopEnd || pos < loopStart))
+        jumpTo (loopStart);
 
     // Tape read, crossfading from the pre-jump position for a few ms after a loop wrap.
     auto readTape = [this] (const float* d) noexcept
@@ -263,6 +384,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         }
     }
 
+    float outPk[2] { 0.0f, 0.0f };
     const int64_t hwAtStart = highWater.load();
     int64_t hw = hwAtStart;
 
@@ -293,22 +415,24 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
                                              : std::max (target, tr.recGain - recStep);
             anyRec = anyRec || tr.recGain > 0.0f;
 
-            // Armed tracks monitor their input (like the 424's REC function); others play tape.
-            // With sound-on-sound, armed tracks hear tape + input so you can play over earlier layers.
-            float monL = 0.0f, monR = 0.0f;
+            // Unarmed tracks play tape. Armed tracks are record-ready: their meter shows the input,
+            // which only reaches the output with software monitoring on (otherwise it would double
+            // the interface's direct monitoring). With sound-on-sound, armed tracks still play the
+            // earlier layers from tape.
+            float tapeL = 0.0f, tapeR = 0.0f;
             if (! s.armed || sos)
             {
-                monL = readTape (d[0]) * shuttleGain;
-                monR = s.stereo ? readTape (d[1]) * shuttleGain : monL;
+                tapeL = readTape (d[0]) * shuttleGain;
+                tapeR = s.stereo ? readTape (d[1]) * shuttleGain : tapeL;
             }
-            if (s.armed)
-            {
-                monL += x[t][0];
-                monR += s.stereo ? x[t][1] : x[t][0];
-            }
+            const float inL = s.armed ? x[t][0] : 0.0f;
+            const float inR = s.armed ? (s.stereo ? x[t][1] : x[t][0]) : 0.0f;
 
-            s.peak[0] = std::max (s.peak[0], std::abs (monL));
-            s.peak[1] = std::max (s.peak[1], std::abs (monR));
+            const float monL = tapeL + (softwareMonitoring ? inL : 0.0f);
+            const float monR = tapeR + (softwareMonitoring ? inR : 0.0f);
+
+            s.peak[0] = std::max (s.peak[0], std::abs (tapeL + inL));
+            s.peak[1] = std::max (s.peak[1], std::abs (tapeR + inR));
 
             if (! s.muted)
             {
@@ -438,6 +562,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
 
         busL *= master;
         busR *= master;
+        outPk[0] = std::max (outPk[0], std::abs (busL));
+        outPk[1] = std::max (outPk[1], std::abs (busR));
 
         if (numOut >= 2)
         {
@@ -452,6 +578,9 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
 
     publishedPos = pos;
     publishedSpeed = curSpeed;
+    updatePeak (outputPeak[0], outPk[0]);
+    updatePeak (outputPeak[1], outPk[1]);
+
     if (hw != hwAtStart)
         highWater = hw;   // only publish when we recorded, so a concurrent erase isn't undone
 
@@ -460,14 +589,17 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         auto& tr = tracks[(size_t) t];
         auto& s = sn[(size_t) t];
         if (s.wrote)
+        {
             tr.extent = s.extent;
+            ++tr.audioGeneration;
+        }
         updatePeak (tr.peak[0], s.peak[0]);
         updatePeak (tr.peak[1], s.peak[1]);
     }
 }
 
 //==============================================================================
-juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarispeed)
+juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames)
 {
     // Every stem gets the same length, so they line up when dropped into a DAW at bar 1.
     const auto length = highWater.load();
@@ -492,7 +624,9 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
             continue;
 
         const int numCh = tracks[(size_t) t].stereo ? 2 : 1;
-        auto file = folder.getChildFile ("FourTrack " + stamp + " - Track " + juce::String (t + 1)
+        const auto name = juce::File::createLegalFileName (trackNames[t].trim());
+        auto file = folder.getChildFile ("Tracker " + stamp + " - " + juce::String (t + 1) + " "
+                                         + (name.isNotEmpty() ? name : "Track " + juce::String (t + 1))
                                          + (numCh == 2 ? " (stereo)" : "") + ".wav");
         std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
 

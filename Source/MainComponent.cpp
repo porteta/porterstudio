@@ -17,6 +17,16 @@ void LevelMeter::setLevels (float left, float right, bool stereo)
     repaint();
 }
 
+void LevelMeter::setColours (juce::Colour lit, juce::Colour dim)
+{
+    if (lit != litColour || dim != dimColour)
+    {
+        litColour = lit;
+        dimColour = dim;
+        repaint();
+    }
+}
+
 void LevelMeter::paint (juce::Graphics& g)
 {
     // Red fluorescent bar-graph, like the 424's display.
@@ -40,7 +50,9 @@ void LevelMeter::paint (juce::Graphics& g)
         for (int s = 0; s < segments; ++s)
         {
             auto seg = juce::Rectangle<float> (colX, inner.getBottom() - (float) (s + 1) * segH, barWidth, segH - 1.0f);
-            g.setColour (s < lit ? (s >= segments - 2 ? Porta::vfdRed.brighter (0.4f) : Porta::vfdRed) : Porta::vfdDim);
+            // the top two segments (above about -5 dB) always light red as an overload warning
+            const bool hot = s >= segments - 2;
+            g.setColour (s < lit ? (hot ? Porta::vfdRed.brighter (0.4f) : litColour) : (hot ? Porta::vfdDim : dimColour));
             g.fillRect (seg);
         }
     }
@@ -58,7 +70,6 @@ namespace
              + juce::String (secs, 1).paddedLeft ('0', 4);
     }
 
-    const char* const noteNames[] = { "C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
 }
 
 juce::Array<int> PitchMarkers::visibleSteps() const
@@ -93,11 +104,7 @@ void PitchMarkers::paint (juce::Graphics& g)
         g.setColour (active ? Colours::accent : Colours::text.withAlpha (wholeTone ? 0.8f : 0.5f));
         g.drawLine (x, 0.0f, x, wholeTone ? 7.0f : 5.0f, active ? 2.0f : 1.0f);
 
-        juce::String text;
-        if (tapeKey >= 0)
-            text = noteNames[((tapeKey + st) % 12 + 12) % 12];
-        else
-            text = st == 0 ? "0" : (st > 0 ? "+" : "-") + juce::String (std::abs (st)) + " st";
+        const juce::String text = st == 0 ? "0" : (st > 0 ? "+" : "-") + juce::String (std::abs (st)) + " st";
 
         g.drawText (text, juce::Rectangle<float> (x - 24.0f, 7.0f, 48.0f, (float) getHeight() - 7.0f),
                     juce::Justification::centredTop);
@@ -118,7 +125,377 @@ void PitchMarkers::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-ChannelStrip::ChannelStrip (TapeEngine& e, int i) : engine (e), index (i)
+MasterStrip::MasterStrip (TapeEngine& e) : engine (e)
+{
+    title.setJustificationType (juce::Justification::centred);
+    title.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    addAndMakeVisible (title);
+
+    fader.setRange (0.0, 1.0);
+    fader.setSkewFactor (0.5);
+    fader.setValue (engine.masterLevel.load(), juce::dontSendNotification);
+    fader.setDoubleClickReturnValue (true, 0.9);
+    fader.onValueChange = [this] { engine.masterLevel = (float) fader.getValue(); };
+    addAndMakeVisible (fader);
+    addAndMakeVisible (meter);
+}
+
+void MasterStrip::syncFromEngine()
+{
+    fader.setValue (engine.masterLevel.load(), juce::dontSendNotification);
+}
+
+void MasterStrip::refresh()
+{
+    const float l = engine.outputPeak[0].exchange (0.0f), r = engine.outputPeak[1].exchange (0.0f);
+    meter.setLevels (l, r, true);
+
+    // same scheme as the channels: green while playing, red while anything is recording
+    bool recording = false;
+    if (engine.isRecordEngaged() && engine.getMode() == TapeEngine::Mode::playing)
+        for (int t = 0; t < TapeEngine::numTracks; ++t)
+            recording = recording || engine.track (t).armed.load();
+    if (recording)
+        meter.setColours (Porta::vfdRed, Porta::vfdDim);
+    else
+        meter.setColours (Porta::meterGreen, Porta::meterGreenDim);
+
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (std::max (l, r) >= 0.999f)
+        clipUntilMs = now + 2000.0;   // hold the clip light for 2 s
+
+    const bool lit = now < clipUntilMs;
+    if (lit != clipLit)
+    {
+        clipLit = lit;
+        repaint (clipArea);
+    }
+}
+
+void MasterStrip::mouseDown (const juce::MouseEvent& e)
+{
+    if (clipArea.contains (e.getPosition()))
+    {
+        clipUntilMs = 0.0;
+        clipLit = false;
+        repaint (clipArea);
+    }
+}
+
+void MasterStrip::resized()
+{
+    // Line the fader and meter up with the channel strips' faders.
+    auto r = getLocalBounds().reduced (10);
+    title.setBounds (r.removeFromTop (34));
+    clipArea = r.removeFromTop (24);
+    r.removeFromTop (148);   // keeps the fader level with the channel faders
+    r.removeFromBottom (62);
+    meter.setBounds (r.removeFromRight (30));
+    r.removeFromRight (30);   // dB scale
+    fader.setBounds (r);
+}
+
+void MasterStrip::paint (juce::Graphics& g)
+{
+    // a slightly darker section with a groove on its left, like the 424's master area
+    g.setColour (Porta::bodyDark.withAlpha (0.35f));
+    g.fillRect (getLocalBounds().reduced (0, 4));
+    g.setColour (Porta::bodyDark);
+    g.fillRect (0, 6, 1, getHeight() - 12);
+
+    // clip light
+    auto led = clipArea.withSizeKeepingCentre (64, 16).toFloat();
+    auto dot = led.removeFromLeft (14.0f).withSizeKeepingCentre (9.0f, 9.0f);
+    if (clipLit)
+    {
+        g.setColour (Porta::ledRed.withAlpha (0.35f));
+        g.fillEllipse (dot.expanded (3.0f));
+    }
+    g.setColour (clipLit ? Porta::ledRed : Porta::ledRed.darker (0.8f).withSaturation (0.4f));
+    g.fillEllipse (dot);
+    g.setColour (Porta::textDim);
+    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+    g.drawText ("CLIP", led.withTrimmedLeft (6.0f), juce::Justification::centredLeft);
+
+    // dB scale beside the meter, using the meter's -60..0 dB mapping
+    const auto m = meter.getBounds().toFloat().reduced (0.0f, 2.0f);
+    g.setFont (juce::FontOptions (10.5f));
+    for (int db : { 0, -6, -12, -24, -36, -48 })
+    {
+        const float y = m.getBottom() - (float) (db + 60) / 60.0f * m.getHeight();
+        g.setColour (Porta::textDim);
+        g.drawText (juce::String (db), juce::Rectangle<float> (m.getX() - 30.0f, y - 6.0f, 26.0f, 12.0f),
+                    juce::Justification::centredRight);
+        g.fillRect (m.getX() - 4.0f, y, 3.0f, 1.0f);
+    }
+}
+
+//==============================================================================
+LoopIndicator::LoopIndicator (TapeEngine& e) : engine (e)
+{
+    setTooltip ("Drag the IN / OUT handles to resize the loop, drag inside it to move it, "
+                "drag elsewhere to draw a new loop, click to move the tape there. Hold Shift for fine moves.");
+    updateView();
+}
+
+void LoopIndicator::pullFromEngine()
+{
+    position = engine.getPositionSamples();
+    in = engine.getLoopInSample();
+    out = engine.getLoopOutSample();
+    enabled = engine.isLoopEnabled();
+    valid = engine.hasValidLoop();
+    recording = engine.isRecordEngaged();
+    sos = engine.soundOnSound.load();
+    passes = engine.getLoopPasses();
+}
+
+void LoopIndicator::refresh()
+{
+    const auto oldIn = in, oldOut = out;
+    const bool oldValid = valid;
+    const auto oldPos = position;
+    const bool oldEnabled = enabled, oldRec = recording, oldSos = sos;
+    const int oldPasses = passes;
+
+    pullFromEngine();
+
+    if (in != oldIn || out != oldOut || valid != oldValid)
+        updateView();
+
+    if (std::abs (position - oldPos) > 1.0 || in != oldIn || out != oldOut || valid != oldValid
+        || enabled != oldEnabled || recording != oldRec || sos != oldSos || passes != oldPasses)
+        repaint();
+}
+
+// The visible stretch of tape. Kept still during a drag so the handles don't run away.
+void LoopIndicator::updateView()
+{
+    if (drag != Drag::none)
+        return;
+
+    const double rate = TapeEngine::tapeRate;
+    if (valid)
+    {
+        const double len = (double) (out - in);
+        const double pad = std::max (len * 0.5, 0.5 * rate);   // the loop fills about half the bar
+        viewStart = (double) in - pad;
+        viewEnd = (double) out + pad;
+        if (viewStart < 0.0)
+        {
+            viewEnd -= viewStart;
+            viewStart = 0.0;
+        }
+    }
+    else
+    {
+        viewStart = 0.0;
+        viewEnd = std::max ({ 10.0 * rate, engine.getRecordedSeconds() * rate * 1.05, position + rate });
+    }
+}
+
+juce::Rectangle<float> LoopIndicator::barArea() const
+{
+    return getLocalBounds().toFloat().reduced (10.0f, 5.0f).removeFromTop (16.0f);
+}
+
+double LoopIndicator::xToSample (float x) const
+{
+    const auto bar = barArea();
+    return viewStart + (double) ((x - bar.getX()) / bar.getWidth()) * (viewEnd - viewStart);
+}
+
+float LoopIndicator::sampleToX (double sample) const
+{
+    const auto bar = barArea();
+    return bar.getX() + (float) ((sample - viewStart) / (viewEnd - viewStart)) * bar.getWidth();
+}
+
+LoopIndicator::Drag LoopIndicator::hitTest (float x) const
+{
+    if (! valid)
+        return Drag::create;
+
+    const float xi = sampleToX ((double) in), xo = sampleToX ((double) out);
+    const float di = std::abs (x - xi), dout = std::abs (x - xo);
+    if (std::min (di, dout) <= 7.0f)
+        return di <= dout ? Drag::in : Drag::out;
+    if (x > xi && x < xo)
+        return Drag::move;
+    return Drag::create;
+}
+
+void LoopIndicator::mouseMove (const juce::MouseEvent& e)
+{
+    const auto h = hitTest ((float) e.x);
+    setMouseCursor (h == Drag::in || h == Drag::out ? juce::MouseCursor::LeftRightResizeCursor
+                  : h == Drag::move                 ? juce::MouseCursor::DraggingHandCursor
+                                                    : juce::MouseCursor::CrosshairCursor);
+    if (h != hover)
+    {
+        hover = h;
+        repaint();
+    }
+}
+
+void LoopIndicator::mouseExit (const juce::MouseEvent&)
+{
+    hover = Drag::none;
+    repaint();
+}
+
+void LoopIndicator::mouseDown (const juce::MouseEvent& e)
+{
+    pullFromEngine();
+    drag = hitTest ((float) e.x);
+    dragMoved = false;
+    dragStartX = (float) e.x;
+    dragStartSample = xToSample ((float) e.x);
+    dragStartIn = in;
+    dragStartOut = out;
+}
+
+void LoopIndicator::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! dragMoved && std::abs (e.getDistanceFromDragStartX()) < 3)
+        return;
+    dragMoved = true;
+
+    const auto bar = barArea();
+    const double samplesPerPixel = (viewEnd - viewStart) / bar.getWidth();
+    const double fine = e.mods.isShiftDown() ? 0.1 : 1.0;
+    const auto delta = (int64_t) std::llround (((double) e.x - dragStartX) * samplesPerPixel * fine);
+    const auto minLen = (int64_t) (TapeEngine::minLoopSeconds * TapeEngine::tapeRate);
+    const auto lastSample = engine.getTapeLength() - 4;
+
+    switch (drag)
+    {
+        case Drag::in:
+            engine.setLoopPoints (std::min (dragStartIn + delta, dragStartOut - minLen), dragStartOut);
+            break;
+        case Drag::out:
+            engine.setLoopPoints (dragStartIn, std::max (dragStartOut + delta, dragStartIn + minLen));
+            break;
+        case Drag::move:
+        {
+            const auto len = dragStartOut - dragStartIn;
+            const auto newIn = juce::jlimit<int64_t> (0, lastSample - len, dragStartIn + delta);
+            engine.setLoopPoints (newIn, newIn + len);
+            break;
+        }
+        case Drag::create:
+        {
+            const auto a = (int64_t) std::llround (dragStartSample);
+            engine.setLoopPoints (a, a + delta);
+            engine.setLoopEnabled (true);   // drawing a loop means you want to loop it
+            break;
+        }
+        case Drag::none:
+            break;
+    }
+
+    pullFromEngine();
+    repaint();
+}
+
+void LoopIndicator::mouseUp (const juce::MouseEvent& e)
+{
+    if (! dragMoved)
+        engine.locateTo (xToSample ((float) e.x));   // a click moves the tape there
+
+    drag = Drag::none;
+    pullFromEngine();
+    updateView();
+    repaint();
+}
+
+void LoopIndicator::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (Porta::vfdBg);
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (Porta::bodyDark.darker (0.3f));
+    g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+
+    const auto bar = barArea();
+    const float glow = enabled ? 1.0f : 0.45f;
+    const double loopLen = (double) (out - in);
+    const bool playheadInLoop = valid && position >= (double) in && position < (double) out;
+
+    // segmented tape: lit inside the loop up to the playhead, faint outside the loop
+    const int segments = std::max (20, (int) (bar.getWidth() / 6.0f));
+    const float segW = bar.getWidth() / (float) segments;
+    for (int s = 0; s < segments; ++s)
+    {
+        const double centre = xToSample (bar.getX() + ((float) s + 0.5f) * segW);
+        const bool inLoop = valid && centre >= (double) in && centre < (double) out;
+        juce::Colour c = Porta::vfdDim.withAlpha (inLoop ? 1.0f : 0.45f);
+        if (inLoop && playheadInLoop && centre <= position)
+            c = Porta::vfdRed.withAlpha (glow);
+        g.setColour (c);
+        g.fillRect (bar.getX() + (float) s * segW, bar.getY(), segW - 1.0f, bar.getHeight());
+    }
+
+    // IN / OUT handles: amber brackets, brighter when hovered or dragged
+    if (valid)
+    {
+        for (auto [sample, which] : { std::pair { (double) in, Drag::in }, std::pair { (double) out, Drag::out } })
+        {
+            const float x = sampleToX (sample);
+            const bool hot = hover == which || drag == which || drag == Drag::move || drag == Drag::create;
+            g.setColour (hot ? Porta::knobOrange.brighter (0.3f) : Porta::knobOrange.withAlpha (0.85f));
+            g.fillRect (x - 1.5f, bar.getY() - 3.0f, 3.0f, bar.getHeight() + 6.0f);
+            const float dir = which == Drag::in ? 1.0f : -1.0f;   // flags point into the loop
+            juce::Path flag;
+            flag.addTriangle (x, bar.getY() - 3.0f, x + dir * 7.0f, bar.getY() - 3.0f, x, bar.getY() + 4.0f);
+            g.fillPath (flag);
+        }
+    }
+
+    // playhead, or an arrow at the edge when it's out of view
+    g.setColour (Porta::text.withAlpha (0.9f));
+    if (position >= viewStart && position <= viewEnd)
+    {
+        const float x = sampleToX (position);
+        g.fillRect (x - 1.0f, bar.getY() - 2.0f, 2.0f, bar.getHeight() + 4.0f);
+    }
+    else
+    {
+        juce::Path arrow;
+        const float y = bar.getCentreY();
+        if (position < viewStart)
+            arrow.addTriangle (bar.getX() - 7.0f, y, bar.getX() - 2.0f, y - 4.0f, bar.getX() - 2.0f, y + 4.0f);
+        else
+            arrow.addTriangle (bar.getRight() + 7.0f, y, bar.getRight() + 2.0f, y - 4.0f, bar.getRight() + 2.0f, y + 4.0f);
+        g.fillPath (arrow);
+    }
+
+    // text row: in / status / out
+    auto text = getLocalBounds().toFloat().reduced (10.0f, 5.0f);
+    text.removeFromTop (19.0f);
+    g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::bold));
+    g.setColour (Porta::vfdRed.withAlpha (enabled ? 0.95f : 0.6f));
+
+    if (! valid)
+    {
+        g.drawText (in >= 0 && out >= 0 ? "LOOP TOO SHORT - DRAG TO DRAW A NEW ONE" : "DRAG HERE TO DRAW A LOOP",
+                    text, juce::Justification::centred);
+        return;
+    }
+
+    g.drawText ("IN " + formatCounter (engine.getLoopInCounterSeconds()), text, juce::Justification::centredLeft);
+    g.drawText (formatCounter (engine.getLoopOutCounterSeconds()) + " OUT", text, juce::Justification::centredRight);
+
+    const auto lenText = juce::String (loopLen / TapeEngine::tapeRate, 2) + " s";
+    juce::String state = drag != Drag::none && dragMoved ? "LENGTH " + lenText
+                       : ! enabled ? "LOOP OFF  " + lenText
+                       : recording ? (sos ? "LAYER " + juce::String (passes + 1) : "REPLACING")
+                       : (position < (double) in ? "BEFORE LOOP" : (position >= (double) out ? "AFTER LOOP" : "LOOPING  " + lenText));
+    g.drawText (state, text, juce::Justification::centred);
+}
+
+//==============================================================================
+ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : engine (e), ui (u), index (i)
 {
     auto& tr = engine.track (index);
 
@@ -127,6 +504,31 @@ ChannelStrip::ChannelStrip (TapeEngine& e, int i) : engine (e), index (i)
     number.setFont (juce::FontOptions (28.0f, juce::Font::bold));
     number.setColour (juce::Label::textColourId, Colours::text);
     addAndMakeVisible (number);
+
+    // Track name: double-click to edit. Empty shows a dimmed "Track N".
+    name.setJustificationType (juce::Justification::centred);
+    name.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+    name.setEditable (false, true, false);
+    name.setTooltip ("Double-click to name this track");
+    name.setColour (juce::Label::textWhenEditingColourId, Porta::keyText);
+    name.setColour (juce::Label::backgroundWhenEditingColourId, Porta::capCream);
+    name.setColour (juce::Label::outlineWhenEditingColourId, Porta::knobOrange);
+    name.onEditorShow = [this]
+    {
+        if (auto* ed = name.getCurrentTextEditor())
+        {
+            ed->setText (ui.trackNames[(size_t) index], false);
+            ed->setJustification (juce::Justification::centred);
+            ed->selectAll();
+        }
+    };
+    name.onTextChange = [this]
+    {
+        ui.trackNames[(size_t) index] = name.getText().trim();
+        showName();
+    };
+    addAndMakeVisible (name);
+    showName();
 
     // Item IDs are (first input channel + 1), so stereo pairs and mono inputs share one scheme.
     input.onChange = [this]
@@ -243,11 +645,41 @@ void ChannelStrip::rebuildInputMenu()
     input.setSelectedId (wanted + 1, juce::sendNotificationSync);
 }
 
+void ChannelStrip::showName()
+{
+    const auto& n = ui.trackNames[(size_t) index];
+    name.setText (n.isNotEmpty() ? n : "Track " + juce::String (index + 1), juce::dontSendNotification);
+    name.setColour (juce::Label::textColourId, n.isNotEmpty() ? Porta::text : Porta::textDim.withAlpha (0.6f));
+}
+
+void ChannelStrip::syncFromEngine()
+{
+    showName();
+    auto& tr = engine.track (index);
+    fader.setValue (tr.level.load(), juce::dontSendNotification);
+    pan.setValue (tr.pan.load(), juce::dontSendNotification);
+    mute.setToggleState (tr.muted.load(), juce::dontSendNotification);
+    format.setToggleState (tr.stereo.load(), juce::dontSendNotification);
+    format.setButtonText (tr.stereo.load() ? "STEREO" : "MONO");
+    rebuildInputMenu();
+}
+
 void ChannelStrip::refresh()
 {
     auto& tr = engine.track (index);
     const bool stereo = tr.stereo.load();
     meter.setLevels (tr.peak[0].exchange (0.0f), tr.peak[1].exchange (0.0f), stereo);
+
+    // green = playing back tape, amber = armed (showing the input), red = recording onto tape
+    const bool armed = tr.armed.load();
+    const bool recording = armed && engine.isRecordEngaged() && engine.getMode() == TapeEngine::Mode::playing;
+    if (recording)
+        meter.setColours (Porta::vfdRed, Porta::vfdDim);
+    else if (armed)
+        meter.setColours (Porta::meterAmber, Porta::meterAmberDim);
+    else
+        meter.setColours (Porta::meterGreen, Porta::meterGreenDim);
+
     arm.setToggleState (tr.armed.load(), juce::dontSendNotification);
 
     const bool locked = engine.trackHasAudio (index) || tr.armed.load();
@@ -270,7 +702,8 @@ void ChannelStrip::paint (juce::Graphics& g)
 void ChannelStrip::resized()
 {
     auto r = getLocalBounds().reduced (10);
-    number.setBounds (r.removeFromTop (34));
+    number.setBounds (r.removeFromTop (30));
+    name.setBounds (r.removeFromTop (22).reduced (2, 0));
     format.setBounds (r.removeFromTop (24));
     r.removeFromTop (6);
     input.setBounds (r.removeFromTop (26));
@@ -287,10 +720,24 @@ void ChannelStrip::resized()
 }
 
 //==============================================================================
-MainComponent::MainComponent (bool startAudio)
+MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
 {
+    juce::PropertiesFile::Options opts;
+    opts.applicationName = "Tracker";
+    opts.filenameSuffix = ".settings";
+    opts.osxLibrarySubFolder = "Application Support";
+    opts.folderName = "Tracker";
+    settingsFile = std::make_unique<juce::PropertiesFile> (opts);
+
+    rack.onLoad      = [this] (const juce::File& f) { switchToTape (f); };
+    rack.onNew       = [this] { newTape(); };
+    rack.onRename    = [this] (const juce::File& f) { renameTape (f); };
+    rack.onDuplicate = [this] (const juce::File& f) { duplicateTape (f); };
+    rack.onDelete    = [this] (const juce::File& f) { deleteTape (f); };
+    addAndMakeVisible (rack);
+
     for (int i = 0; i < TapeEngine::numTracks; ++i)
-        addAndMakeVisible (strips.add (new ChannelStrip (engine, i)));
+        addAndMakeVisible (strips.add (new ChannelStrip (engine, uiState, i)));
 
     counter.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 40.0f, juce::Font::bold));
     counter.setColour (juce::Label::textColourId, Porta::vfdRed);
@@ -326,16 +773,6 @@ MainComponent::MainComponent (bool startAudio)
     pitchMarkers.setTooltip ("Click a marker to jump to that pitch");
     addAndMakeVisible (pitchMarkers);
 
-    keyLabel.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.7f));
-    keyLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (keyLabel);
-    tapeKey.addItem ("None", 1);
-    for (int k = 0; k < 12; ++k)
-        tapeKey.addItem (noteNames[k], k + 2);
-    tapeKey.setSelectedId (1, juce::dontSendNotification);
-    tapeKey.setTooltip ("The key the tape was recorded in at 0%. Markers then show the key each pitch lands on.");
-    tapeKey.onChange = [this] { pitchMarkers.setTapeKey (tapeKey.getSelectedId() - 2); };
-    addAndMakeVisible (tapeKey);
 
     latencyLabel.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.7f));
     addAndMakeVisible (latencyLabel);
@@ -381,8 +818,8 @@ MainComponent::MainComponent (bool startAudio)
     keepLabel.setJustificationType (juce::Justification::centred);
     keepLabel.setFont (juce::FontOptions (11.0f, juce::Font::bold));
     addAndMakeVisible (keepLabel);
-    loopInfo.setColour (juce::Label::textColourId, Porta::text);
-    addAndMakeVisible (loopInfo);
+    addAndMakeVisible (master);
+    addAndMakeVisible (loopIndicator);
 
     Porta::setLed (recButton, Porta::ledRed);
     Porta::setLed (playButton, Porta::ledGreen);
@@ -393,18 +830,38 @@ MainComponent::MainComponent (bool startAudio)
         addAndMakeVisible (b);
     }
 
+    // Off by default (interfaces usually monitor inputs directly); remembered between launches.
+    monitorInputs.setToggleState (settingsFile->getBoolValue ("monitorInputs", false), juce::dontSendNotification);
+    engine.monitorInputs = monitorInputs.getToggleState();
+    monitorInputs.setTooltip ("Hear armed tracks' inputs through Tracker. Leave off if your interface "
+                              "monitors inputs directly, or you'll hear them twice.");
+    monitorInputs.onClick = [this]
+    {
+        engine.monitorInputs = monitorInputs.getToggleState();
+        settingsFile->setValue ("monitorInputs", monitorInputs.getToggleState());
+    };
+    addAndMakeVisible (monitorInputs);
+
     exportVarispeed.setToggleState (true, juce::dontSendNotification);
     exportVarispeed.setColour (juce::ToggleButton::textColourId, Colours::text);
     addAndMakeVisible (exportVarispeed);
 
     setWantsKeyboardFocus (true);
-    setSize (1200, 680);
+    setSize (1440, 720);
+
+    if (isMainUi)
+        openInitialTape();
+    else if (const auto tapes = library.listTapes(); ! tapes.isEmpty())
+        loadTape (tapes.getFirst().folder);   // snapshot: read-only view of the newest tape
+    else
+        refreshRack();
 
     if (startAudio)
     juce::RuntimePermissions::request (juce::RuntimePermissions::recordAudio, [this] (bool granted)
     {
         const int inputs = granted ? 16 : 0;   // enough for 8 stereo tracks
-        auto error = deviceManager.initialise (inputs, 2, nullptr, true);
+        auto savedDevice = settingsFile->getXmlValue ("audioDevice");
+        auto error = deviceManager.initialise (inputs, 2, savedDevice.get(), true);
         if (error.isNotEmpty())
             status.setText ("Audio error: " + error, juce::dontSendNotification);
 
@@ -418,6 +875,15 @@ MainComponent::MainComponent (bool startAudio)
 
 MainComponent::~MainComponent()
 {
+    if (isMainUi)
+    {
+        engine.stop();
+        saveTape();
+        if (auto xml = deviceManager.createStateXml())
+            settingsFile->setValue ("audioDevice", xml.get());
+        settingsFile->saveIfNeeded();
+    }
+
     deviceManager.removeAudioCallback (&engine);
     deviceManager.removeChangeListener (this);
 }
@@ -475,7 +941,10 @@ void MainComponent::exportStems()
         if (folder == juce::File())
             return;
 
-        auto result = engine.exportStems (folder, exportVarispeed.getToggleState());
+        juce::StringArray names;
+        for (auto& n : uiState.trackNames)
+            names.add (n);
+        auto result = engine.exportStems (folder, exportVarispeed.getToggleState(), names);
         if (result.failed())
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Export failed", result.getErrorMessage());
         else
@@ -485,21 +954,25 @@ void MainComponent::exportStems()
 
 void MainComponent::timerCallback()
 {
+    // Autosave every couple of seconds while the tape is stopped. Cheap when nothing changed.
+    if (isMainUi && ++autosaveTicks >= 60)
+    {
+        autosaveTicks = 0;
+        const bool dirty = library.needsSave (engine, uiState);
+        if (dirty && engine.isFullyStopped())
+            saveTape();
+        else
+            rack.setLoadedDirty (dirty);
+    }
+
     const double t = engine.getCounterSeconds();
     counter.setText ((t < 0.0 ? "" : " ") + formatCounter (t), juce::dontSendNotification);
 
     loopButton.setToggleState (engine.isLoopEnabled(), juce::dontSendNotification);
     sosButton.setToggleState (engine.soundOnSound.load(), juce::dontSendNotification);
     keepKnob.setAlpha (engine.soundOnSound.load() ? 1.0f : 0.5f);
-    {
-        juce::String info = "Loop  " + (engine.hasLoopIn()  ? formatCounter (engine.getLoopInCounterSeconds())  : juce::String ("--:--.-"))
-                          + "  to  " + (engine.hasLoopOut() ? formatCounter (engine.getLoopOutCounterSeconds()) : juce::String ("--:--.-"));
-        if (engine.isLoopEnabled() && ! engine.hasValidLoop())
-            info << "   (set IN and OUT)";
-        else if (engine.isLoopEnabled() && engine.isRecordEngaged())
-            info << "   layer " << (engine.getLoopPasses() + 1);
-        loopInfo.setText (info, juce::dontSendNotification);
-    }
+    loopIndicator.refresh();
+    master.refresh();
 
     const auto mode = engine.getMode();
     playButton.setToggleState (mode == TapeEngine::Mode::playing, juce::dontSendNotification);
@@ -525,6 +998,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::homeKey || c == 'z') { engine.returnToZero(); return true; }
     if (c == '[')                                { engine.rewind(); return true; }
     if (c == ']')                                { engine.fastForward(); return true; }
+    if (key == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0))
+    {
+        saveTape();
+        return true;
+    }
+    if (key.getModifiers().isCommandDown())
+        return false;
+
     if (c == 'i' || c == 'I')                    { engine.setLoopInHere(); return true; }
     if (c == 'o' || c == 'O')                    { engine.setLoopOutHere(); return true; }
     if (c == 'l' || c == 'L')                    { engine.setLoopEnabled (! engine.isLoopEnabled()); return true; }
@@ -538,60 +1019,271 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     return false;
 }
 
+//==============================================================================
+void MainComponent::refreshRack()
+{
+    rack.setTapes (library.listTapes(), library.getLoadedTape());
+    rack.setLoadedDirty (isMainUi && library.needsSave (engine, uiState));
+
+    if (auto* window = findParentComponentOfClass<juce::DocumentWindow>())
+    {
+        const auto name = TapeLibrary::readInfo (library.getLoadedTape()).name;
+        window->setName (library.getLoadedTape() == juce::File() ? "Tracker" : "Tracker  -  " + name);
+    }
+}
+
+void MainComponent::parentHierarchyChanged()
+{
+    refreshRack();
+}
+
+void MainComponent::openInitialTape()
+{
+    const juce::File last (settingsFile->getValue ("lastTape"));
+    if (last.isDirectory() && last.isAChildOf (library.getRoot()))
+    {
+        loadTape (last);
+        return;
+    }
+
+    const auto tapes = library.listTapes();
+    loadTape (tapes.isEmpty() ? library.createTape ("Tape 1") : tapes.getFirst().folder);
+}
+
+void MainComponent::saveTape()
+{
+    if (! isMainUi)
+        return;
+
+    const auto result = library.save (engine, uiState);
+    if (result.failed())
+        status.setText ("Save failed: " + result.getErrorMessage(), juce::dontSendNotification);
+    refreshRack();
+}
+
+void MainComponent::loadTape (const juce::File& folder)
+{
+    const auto result = library.load (engine, folder, uiState);
+    if (result.failed())
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                "Problem loading tape", result.getErrorMessage());
+
+    if (isMainUi)
+        settingsFile->setValue ("lastTape", folder.getFullPathName());
+    syncUiFromEngine();
+    refreshRack();
+}
+
+void MainComponent::switchToTape (const juce::File& folder, int attempts)
+{
+    // Let the motor wind down first, like ejecting a real cassette.
+    if (! engine.isFullyStopped() && attempts < 40)
+    {
+        engine.stop();
+        juce::Component::SafePointer<MainComponent> safe (this);
+        juce::Timer::callAfterDelay (50, [safe, folder, attempts]
+        {
+            if (safe != nullptr)
+                safe->switchToTape (folder, attempts + 1);
+        });
+        return;
+    }
+
+    saveTape();
+    loadTape (folder);
+}
+
+void MainComponent::syncUiFromEngine()
+{
+    for (auto* s : strips)
+        s->syncFromEngine();
+
+    pitch.setValue (engine.getVarispeed() * 100.0, juce::dontSendNotification);
+    keepKnob.setValue (engine.overdubKeep.load() * 100.0, juce::dontSendNotification);
+    pitchMarkers.repaint();
+}
+
+void MainComponent::askForName (const juce::String& title, const juce::String& initial,
+                                std::function<void (const juce::String&)> onOk)
+{
+    auto* w = new juce::AlertWindow (title, "Tape name:", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", initial);
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    if (auto* editor = w->getTextEditor ("name"))
+        editor->setHighlightedRegion ({ 0, initial.length() });
+
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([w, onOk] (int result)
+    {
+        const auto name = w->getTextEditorContents ("name").trim();
+        if (result == 1 && name.isNotEmpty())
+            onOk (name);
+    }), true);
+}
+
+void MainComponent::newTape()
+{
+    const auto suggestion = "Song idea " + juce::String (library.listTapes().size() + 1);
+    askForName ("New tape", suggestion, [this] (const juce::String& name)
+    {
+        switchToTape (library.createTape (name));
+    });
+}
+
+void MainComponent::renameTape (const juce::File& folder)
+{
+    askForName ("Rename tape", TapeLibrary::readInfo (folder).name, [this, folder] (const juce::String& name)
+    {
+        const auto result = library.renameTape (folder, name);
+        if (result.failed())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Rename failed", result.getErrorMessage());
+        if (folder == library.getLoadedTape() && engine.isFullyStopped())
+            saveTape();
+        refreshRack();
+    });
+}
+
+void MainComponent::duplicateTape (const juce::File& folder)
+{
+    if (folder == library.getLoadedTape())
+    {
+        if (! engine.isFullyStopped())
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Stop the tape first",
+                                                    "Stop the tape before duplicating the one in the machine.");
+            return;
+        }
+        saveTape();
+    }
+
+    if (library.duplicateTape (folder) == juce::File())
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Duplicate failed",
+                                                "Couldn't copy the tape folder.");
+    refreshRack();
+}
+
+void MainComponent::deleteTape (const juce::File& folder)
+{
+    const auto name = TapeLibrary::readInfo (folder).name;
+    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Move \"" + name + "\" to the Trash?",
+        "The tape and all its tracks go to the Trash. You can restore the folder from there.",
+        "Move to Trash", "Cancel", this,
+        juce::ModalCallbackFunction::create ([this, folder] (int result)
+        {
+            if (result == 0)
+                return;
+
+            const bool wasLoaded = folder == library.getLoadedTape();
+            if (wasLoaded)
+                engine.stop();
+
+            const auto r = library.deleteTape (folder);
+            if (r.failed())
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't delete", r.getErrorMessage());
+
+            if (wasLoaded && r.wasOk())
+            {
+                const auto tapes = library.listTapes();
+                loadTape (tapes.isEmpty() ? library.createTape ("Tape 1") : tapes.getFirst().folder);
+            }
+            refreshRack();
+        }));
+}
+
 void MainComponent::paint (juce::Graphics& g)
 {
     g.fillAll (Porta::body);
 
     // Slightly recessed bands behind the display/pitch area and the transport, like the panel's sections.
-    const auto b = getLocalBounds();
     g.setColour (Porta::bodyDark.withAlpha (0.55f));
-    g.fillRect (b.withHeight (102));
-    g.fillRect (b.withTop (b.getBottom() - 104));
+    g.fillRect (topBand);
+    g.fillRect (bottomBand);
     g.setColour (Porta::bodyLight.withAlpha (0.6f));
-    g.fillRect (0, 102, b.getWidth(), 1);
-    g.fillRect (0, b.getBottom() - 104, b.getWidth(), 1);
+    g.fillRect (topBand.getX(), topBand.getBottom(), topBand.getWidth(), 1);
+    g.fillRect (bottomBand.getX(), bottomBand.getY(), bottomBand.getWidth(), 1);
+
+    // TRANSPORT and LOOP panels, each a recessed box with a printed title
+    for (auto [panel, name] : { std::pair { transportPanel, "TRANSPORT" }, std::pair { loopPanel, "LOOP" } })
+    {
+        const auto p = panel.toFloat();
+        g.setColour (Porta::bodyDark.darker (0.25f).withAlpha (0.7f));
+        g.fillRoundedRectangle (p, 6.0f);
+        g.setColour (Porta::bodyLight.withAlpha (0.5f));
+        g.drawRoundedRectangle (p.reduced (0.5f), 6.0f, 1.0f);
+        g.setColour (Porta::textDim);
+        g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        g.drawText (name, panel.reduced (12, 5).removeFromTop (14), juce::Justification::centredLeft);
+    }
 }
 
 void MainComponent::resized()
 {
-    auto r = getLocalBounds().reduced (12);
+    auto r = getLocalBounds();
+    rack.setBounds (r.removeFromLeft (250));
 
-    auto top = r.removeFromTop (84);
-    counter.setBounds (top.removeFromLeft (220).withSizeKeepingCentre (220, 60));
-    top.removeFromLeft (16);
-    auto pitchRow = top.removeFromTop (30);
-    pitchLabel.setBounds (pitchRow.removeFromLeft (56));
-    pitch.setBounds (pitchRow);
-    pitchMarkers.setBounds (pitch.getX(), top.getY(), pitch.getWidth(), 24);   // same x/width as slider
-    top.removeFromTop (26);
-    tapeKey.setBounds (top.removeFromRight (90).reduced (0, 2));
-    keyLabel.setBounds (top.removeFromRight (70));
-    status.setBounds (top);
+    // export + audio settings live at the foot of the rack
+    rack.setFooterHeight (140);
+    auto footer = rack.getFooterArea() + rack.getPosition();
+    monitorInputs.setBounds (footer.removeFromTop (26));
+    footer.removeFromTop (10);
+    exportVarispeed.setBounds (footer.removeFromTop (26));
+    footer.removeFromTop (6);
+    exportButton.setBounds (footer.removeFromTop (30));
+    footer.removeFromTop (8);
+    settings.setBounds (footer.removeFromTop (30));
+
+    topBand = r.withHeight (84);
+    r.reduce (12, 12);
+
+    // top bar: counter, then audio device info above the overdub latency setting
+    auto top = r.removeFromTop (60);
+    counter.setBounds (top.removeFromLeft (220));
+    top.removeFromLeft (20);
+    status.setBounds (top.removeFromTop (28));
+    top.removeFromTop (4);
+    latencyLabel.setBounds (top.removeFromLeft (200));
+    latencyTrim.setBounds (top.removeFromLeft (260));
 
     r.removeFromTop (8);
-    auto bottom = r.removeFromBottom (92);
+    auto bottom = r.removeFromBottom (136);
+    bottomBand = bottom.withX (rack.getRight()).withRight (getWidth()).withTrimmedTop (-10).withBottom (getHeight());
 
+    master.setBounds (r.removeFromRight (120));
     auto stripWidth = r.getWidth() / TapeEngine::numTracks;
     for (auto* s : strips)
         s->setBounds (r.removeFromLeft (stripWidth));
 
-    bottom.removeFromTop (10);
-    auto transport = bottom.removeFromTop (40);
-    auto keepArea = transport.removeFromRight (52);
-    keepKnob.setBounds (keepArea.withTrimmedBottom (10).withSizeKeepingCentre (44, 44).translated (0, -2));
-    keepLabel.setBounds (keepArea.removeFromBottom (12).translated (0, 6));
-    const int w = juce::jmin (104, transport.getWidth() / 11);
-    for (auto* b : { &rew, &ff, &stopButton, &playButton, &recButton, &rtz, &zero })
-        b->setBounds (transport.removeFromLeft (w).reduced (3));
-    for (auto* b : { &sosButton, &loopButton, &loopOutButton, &loopInButton })
-        b->setBounds (transport.removeFromRight (w).reduced (3));
+    bottom.removeFromTop (4);
+    loopPanel = bottom.removeFromRight (juce::jmax (440, (int) (bottom.getWidth() * 0.42f)));
+    bottom.removeFromRight (12);
+    transportPanel = bottom;
 
-    bottom.removeFromTop (8);
-    latencyLabel.setBounds (bottom.removeFromLeft (200));
-    latencyTrim.setBounds (bottom.removeFromLeft (220));
-    settings.setBounds (bottom.removeFromRight (130).reduced (2));
-    exportButton.setBounds (bottom.removeFromRight (120).reduced (2));
-    exportVarispeed.setBounds (bottom.removeFromRight (190));
-    bottom.removeFromLeft (16);
-    loopInfo.setBounds (bottom);
+    {
+        auto p = transportPanel.reduced (10, 6);
+        p.removeFromTop (16);
+        auto row = p.removeFromTop (40);
+        const int w = juce::jmin (110, row.getWidth() / 7);
+        for (auto* b : { &rew, &ff, &stopButton, &playButton, &recButton, &rtz, &zero })
+            b->setBounds (row.removeFromLeft (w).reduced (3));
+        p.removeFromTop (8);
+
+        // pitch (varispeed) under the transport keys, with its semitone markers below the slider
+        auto pitchRow = p.removeFromTop (28);
+        pitchLabel.setBounds (pitchRow.removeFromLeft (52));
+        pitch.setBounds (pitchRow);
+        pitchMarkers.setBounds (pitch.getX(), pitch.getBottom(), pitch.getWidth(), 22);   // same x/width as slider
+    }
+    {
+        auto p = loopPanel.reduced (10, 6);
+        p.removeFromTop (16);
+        auto row = p.removeFromTop (40);
+        auto keepArea = row.removeFromRight (56);
+        keepKnob.setBounds (keepArea.withTrimmedBottom (10).withSizeKeepingCentre (44, 44).translated (0, -2));
+        keepLabel.setBounds (keepArea.removeFromBottom (12).translated (0, 6));
+        const int w = row.getWidth() / 4;
+        for (auto* b : { &loopInButton, &loopOutButton, &loopButton, &sosButton })
+            b->setBounds (row.removeFromLeft (w).reduced (3));
+        p.removeFromTop (8);
+        loopIndicator.setBounds (p.removeFromTop (44).reduced (3, 0));
+    }
 }

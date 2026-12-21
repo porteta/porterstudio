@@ -30,6 +30,12 @@ namespace Porta
     const juce::Colour vfdRed { 0xffff3b2f };
     const juce::Colour vfdDim { 0xff3d0d0a };
 
+    // channel meter states: playing back / input monitoring / recording
+    const juce::Colour meterGreen    { 0xff4fe063 };
+    const juce::Colour meterGreenDim { 0xff0f2c13 };
+    const juce::Colour meterAmber    { 0xffffa53a };
+    const juce::Colour meterAmberDim { 0xff3a2509 };
+
     const juce::Colour ledGreen { 0xff5ad66b };
     const juce::Colour ledRed   { 0xffff3b2f };
     const juce::Colour ledAmber { 0xffffa640 };

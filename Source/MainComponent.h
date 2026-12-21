@@ -2,27 +2,28 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "TapeEngine.h"
+#include "TapeRack.h"
 #include <cmath>
 
 class LevelMeter : public juce::Component
 {
 public:
     void setLevels (float left, float right, bool stereo);
+    void setColours (juce::Colour lit, juce::Colour dim);
     void paint (juce::Graphics&) override;
 
 private:
     float levels[2] {};
     bool isStereo = false;
+    juce::Colour litColour { 0xffff3b2f }, dimColour { 0xff3d0d0a };   // red display by default
 };
 
 // Tick marks under the pitch slider at semitone steps. Click one to jump to it exactly.
-// With a tape key set, the ticks are labelled with the resulting key instead of "+1 st".
 class PitchMarkers : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit PitchMarkers (juce::Slider& s) : slider (s) {}
 
-    void setTapeKey (int keyIndex)   { tapeKey = keyIndex; repaint(); }   // -1 = none
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
@@ -34,31 +35,93 @@ private:
     float xForStep (int st) const;
 
     juce::Slider& slider;
-    int tapeKey = -1;
 };
 
 class ChannelStrip : public juce::Component
 {
 public:
-    ChannelStrip (TapeEngine&, int index);
+    ChannelStrip (TapeEngine&, TapeLibrary::UiState&, int index);
 
     void setInputNames (const juce::StringArray& names);
-    void refresh();   // timer-driven: meter + button state
+    void refresh();          // timer-driven: meter + button state
+    void syncFromEngine();   // after a tape loads
+    void showName();
     void rebuildInputMenu();
     void resized() override;
     void paint (juce::Graphics&) override;
 
 private:
     TapeEngine& engine;
+    TapeLibrary::UiState& ui;
     const int index;
 
-    juce::Label number;
+    juce::Label number, name;
     juce::ComboBox input;
     juce::TextButton format { "MONO" }, arm { "REC" }, mute { "M" }, erase { "Erase" };
     juce::StringArray inputNames;
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
     LevelMeter meter;
+};
+
+// Output section: master fader, stereo meter with a scale and a clip light.
+class MasterStrip : public juce::Component
+{
+public:
+    explicit MasterStrip (TapeEngine&);
+    void refresh();
+    void syncFromEngine();
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;   // click the clip light to reset it
+
+private:
+    TapeEngine& engine;
+    juce::Label title { {}, "MASTER" };
+    juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
+    LevelMeter meter;
+    juce::Rectangle<int> clipArea;
+    double clipUntilMs = 0.0;
+    bool clipLit = false;
+};
+
+// The LOOP panel's bar: shows the loop with some tape either side. Drag the IN/OUT handles to
+// resize, drag inside the loop to move it, drag outside to draw a new one, click to locate.
+// Shift = fine adjustment.
+class LoopIndicator : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit LoopIndicator (TapeEngine&);
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    enum class Drag { none, in, out, move, create };
+
+    juce::Rectangle<float> barArea() const;
+    double xToSample (float x) const;
+    float sampleToX (double sample) const;
+    Drag hitTest (float x) const;
+    void updateView();
+    void pullFromEngine();
+
+    TapeEngine& engine;
+    double position = 0.0;
+    int64_t in = -1, out = -1;
+    bool enabled = false, valid = false, recording = false, sos = false;
+    int passes = 0;
+
+    double viewStart = 0.0, viewEnd = 1.0;   // tape samples shown across the bar
+    Drag drag = Drag::none, hover = Drag::none;
+    bool dragMoved = false;
+    float dragStartX = 0.0f;
+    double dragStartSample = 0.0;
+    int64_t dragStartIn = 0, dragStartOut = 0;
 };
 
 class MainComponent : public juce::Component,
@@ -71,7 +134,9 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void parentHierarchyChanged() override;
     bool keyPressed (const juce::KeyPress&) override;
+    void refreshDisplays() { timerCallback(); }   // for snapshots, where the timer never runs
 
 private:
     void timerCallback() override;
@@ -80,15 +145,37 @@ private:
     void showAudioSettings();
     void exportStems();
 
+    // tapes
+    void openInitialTape();
+    void switchToTape (const juce::File& folder, int attempts = 0);
+    void loadTape (const juce::File& folder);
+    void saveTape();
+    void newTape();
+    void renameTape (const juce::File& folder);
+    void duplicateTape (const juce::File& folder);
+    void deleteTape (const juce::File& folder);
+    void refreshRack();
+    void syncUiFromEngine();
+    void askForName (const juce::String& title, const juce::String& initial,
+                     std::function<void (const juce::String&)> onOk);
+
+    const bool isMainUi;
     juce::AudioDeviceManager deviceManager;
     TapeEngine engine;
+    std::unique_ptr<juce::PropertiesFile> settingsFile;
+    TapeLibrary library;
+    TapeLibrary::UiState uiState;
+    TapeRack rack;
+    int autosaveTicks = 0;
 
     juce::OwnedArray<ChannelStrip> strips;
+    MasterStrip master { engine };
+    LoopIndicator loopIndicator { engine };
+    juce::Rectangle<int> transportPanel, loopPanel, topBand, bottomBand;
 
-    juce::Label counter, status, pitchLabel { {}, "PITCH" }, latencyLabel, keyLabel { {}, "Tape key" };
+    juce::Label counter, status, pitchLabel { {}, "PITCH" }, latencyLabel;
     juce::Slider pitch { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     PitchMarkers pitchMarkers { pitch };
-    juce::ComboBox tapeKey;
     juce::Slider latencyTrim { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
 
     juce::TextButton rew { "<< REW" }, ff { "FF >>" }, stopButton { "STOP" }, playButton { "PLAY" },
@@ -96,8 +183,9 @@ private:
                      settings { "Audio Settings" }, exportButton { "Export Stems" },
                      loopInButton { "LOOP IN" }, loopOutButton { "LOOP OUT" }, loopButton { "LOOP" }, sosButton { "S-O-S" };
     juce::Slider keepKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
-    juce::Label keepLabel { {}, "KEEP" }, loopInfo;
+    juce::Label keepLabel { {}, "KEEP" };
     juce::ToggleButton exportVarispeed { "Export at current pitch" };
+    juce::ToggleButton monitorInputs { "Monitor inputs through Tracker" };
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TooltipWindow tooltips { this, 600 };

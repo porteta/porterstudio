@@ -1,0 +1,304 @@
+#include "TapeLibrary.h"
+
+namespace
+{
+    const juce::String jsonName = "tape.json";
+
+    juce::String toJson (const juce::var& v) { return juce::JSON::toString (v, false); }
+
+    juce::var getOr (const juce::var& obj, const char* key, juce::var fallback)
+    {
+        return obj.hasProperty (key) ? obj[key] : fallback;
+    }
+}
+
+TapeLibrary::TapeLibrary (juce::File rootFolder) : root (std::move (rootFolder))
+{
+    root.createDirectory();
+    formats.registerBasicFormats();
+}
+
+juce::File TapeLibrary::defaultRoot()
+{
+    // Dev aid: point the app at another library (e.g. for screenshots or testing).
+    if (auto custom = juce::SystemStats::getEnvironmentVariable ("TRACKER_LIBRARY", {}); custom.isNotEmpty())
+        return juce::File (custom);
+
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Tracker").getChildFile ("Tapes");
+}
+
+juce::File TapeLibrary::trackFile (const juce::File& folder, int track)
+{
+    return folder.getChildFile ("track" + juce::String (track + 1) + ".wav");
+}
+
+juce::var TapeLibrary::readJson (const juce::File& folder)
+{
+    return juce::JSON::parse (folder.getChildFile (jsonName));
+}
+
+TapeLibrary::TapeInfo TapeLibrary::readInfo (const juce::File& folder)
+{
+    auto json = readJson (folder);
+    TapeInfo info;
+    info.folder = folder;
+    info.name = getOr (json, "name", folder.getFileName()).toString();
+    info.created = juce::Time ((juce::int64) getOr (json, "created", folder.getCreationTime().toMilliseconds()));
+    info.modified = juce::Time ((juce::int64) getOr (json, "modified", info.created.toMilliseconds()));
+    info.lengthSeconds = (double) getOr (json, "lengthSeconds", 0.0);
+    return info;
+}
+
+juce::Array<TapeLibrary::TapeInfo> TapeLibrary::listTapes() const
+{
+    juce::Array<TapeInfo> tapes;
+    for (const auto& entry : juce::RangedDirectoryIterator (root, false, "*", juce::File::findDirectories))
+        if (entry.getFile().getChildFile (jsonName).existsAsFile())
+            tapes.add (readInfo (entry.getFile()));
+
+    std::sort (tapes.begin(), tapes.end(), [] (const TapeInfo& a, const TapeInfo& b) { return a.created > b.created; });
+    return tapes;
+}
+
+juce::File TapeLibrary::createTape (const juce::String& name)
+{
+    const auto now = juce::Time::getCurrentTime();
+    auto folder = root.getNonexistentChildFile ("tape-" + now.formatted ("%Y%m%d-%H%M%S"), {}, false);
+    folder.createDirectory();
+
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty ("name", name);
+    obj->setProperty ("created", now.toMilliseconds());
+    obj->setProperty ("modified", now.toMilliseconds());
+    folder.getChildFile (jsonName).replaceWithText (toJson (juce::var (obj)));
+    return folder;
+}
+
+juce::Result TapeLibrary::renameTape (const juce::File& folder, const juce::String& newName)
+{
+    if (folder == loaded)
+    {
+        loadedJson.getDynamicObject()->setProperty ("name", newName);
+        savedSettingsJson = {};   // force the next save to write
+    }
+
+    auto json = readJson (folder);
+    if (auto* obj = json.getDynamicObject())
+    {
+        obj->setProperty ("name", newName);
+        return folder.getChildFile (jsonName).replaceWithText (toJson (json))
+                   ? juce::Result::ok() : juce::Result::fail ("Couldn't write " + folder.getFullPathName());
+    }
+    return juce::Result::fail ("That tape's info file is missing or damaged.");
+}
+
+juce::File TapeLibrary::duplicateTape (const juce::File& folder)
+{
+    const auto now = juce::Time::getCurrentTime();
+    auto copy = root.getNonexistentChildFile ("tape-" + now.formatted ("%Y%m%d-%H%M%S"), {}, false);
+    if (! folder.copyDirectoryTo (copy))
+        return {};
+
+    auto json = readJson (copy);
+    if (auto* obj = json.getDynamicObject())
+    {
+        obj->setProperty ("name", json["name"].toString() + " (copy)");
+        obj->setProperty ("created", now.toMilliseconds());
+        obj->setProperty ("modified", now.toMilliseconds());
+        copy.getChildFile (jsonName).replaceWithText (toJson (json));
+    }
+    return copy;
+}
+
+juce::Result TapeLibrary::deleteTape (const juce::File& folder)
+{
+    if (! folder.isAChildOf (root))
+        return juce::Result::fail ("Not a tape folder.");
+    if (folder == loaded)
+        loaded = juce::File();
+    return folder.moveToTrash() ? juce::Result::ok() : juce::Result::fail ("Couldn't move the tape to the Trash.");
+}
+
+//==============================================================================
+juce::var TapeLibrary::buildSettings (TapeEngine& e, const UiState& ui) const
+{
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty ("name", loadedJson["name"]);
+    obj->setProperty ("created", loadedJson["created"]);
+    obj->setProperty ("lengthSeconds", e.getRecordedSeconds());
+    obj->setProperty ("varispeed", e.getVarispeed());
+    obj->setProperty ("position", e.getPositionSamples());
+    obj->setProperty ("zero", e.getZeroSamples());
+    obj->setProperty ("loopIn", (juce::int64) e.getLoopInSample());
+    obj->setProperty ("loopOut", (juce::int64) e.getLoopOutSample());
+    obj->setProperty ("loopEnabled", e.isLoopEnabled());
+    obj->setProperty ("soundOnSound", e.soundOnSound.load());
+    obj->setProperty ("keep", e.overdubKeep.load());
+
+    juce::Array<juce::var> trackList;
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+    {
+        auto& tr = e.track (t);
+        auto* to = new juce::DynamicObject();
+        to->setProperty ("stereo", tr.stereo.load());
+        to->setProperty ("level", tr.level.load());
+        to->setProperty ("pan", tr.pan.load());
+        to->setProperty ("muted", tr.muted.load());
+        to->setProperty ("input", tr.inputChannel.load());
+        to->setProperty ("name", ui.trackNames[(size_t) t]);
+        trackList.add (juce::var (to));
+    }
+    obj->setProperty ("tracks", trackList);
+    return juce::var (obj);
+}
+
+bool TapeLibrary::needsSave (TapeEngine& e, const UiState& ui) const
+{
+    if (loaded == juce::File())
+        return false;
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+        if (e.track (t).audioGeneration.load() != savedGenerations[(size_t) t])
+            return true;
+    return toJson (buildSettings (e, ui)) != savedSettingsJson;
+}
+
+juce::Result TapeLibrary::save (TapeEngine& e, const UiState& ui)
+{
+    if (loaded == juce::File() || ! loaded.isDirectory())
+        return juce::Result::ok();
+
+    bool changed = false;
+
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+    {
+        const auto gen = e.track (t).audioGeneration.load();
+        if (gen == savedGenerations[(size_t) t])
+            continue;
+
+        const auto file = trackFile (loaded, t);
+        const auto extent = e.track (t).extent.load();
+
+        if (extent <= 0)
+        {
+            file.deleteFile();
+        }
+        else
+        {
+            const int numCh = e.track (t).stereo.load() ? 2 : 1;
+            juce::TemporaryFile temp (file);
+            {
+                std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (temp.getFile());
+                auto writer = juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                    .withSampleRate (TapeEngine::tapeRate)
+                                    .withNumChannels (numCh)
+                                    .withBitsPerSample (32)
+                                    .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+                if (writer == nullptr)
+                    return juce::Result::fail ("Couldn't write " + file.getFullPathName());
+
+                const auto total = extent + 1;
+                constexpr int chunk = 1 << 16;
+                for (int64_t start = 0; start < total; start += chunk)
+                {
+                    const int n = (int) std::min<int64_t> (chunk, total - start);
+                    const float* chans[2] = { e.trackData (t, 0) + start, e.trackData (t, 1) + start };
+                    if (! writer->writeFromFloatArrays (chans, numCh, n))
+                        return juce::Result::fail ("Disk write failed for " + file.getFullPathName());
+                }
+            }
+            if (! temp.overwriteTargetFileWithTemporary())
+                return juce::Result::fail ("Couldn't replace " + file.getFullPathName());
+        }
+
+        savedGenerations[(size_t) t] = gen;
+        changed = true;
+    }
+
+    const auto settings = buildSettings (e, ui);
+    const auto settingsJson = toJson (settings);
+    if (changed || settingsJson != savedSettingsJson)
+    {
+        settings.getDynamicObject()->setProperty ("modified", juce::Time::getCurrentTime().toMilliseconds());
+        if (! loaded.getChildFile (jsonName).replaceWithText (toJson (settings)))
+            return juce::Result::fail ("Couldn't write the tape's info file.");
+        savedSettingsJson = settingsJson;
+    }
+
+    return juce::Result::ok();
+}
+
+juce::Result TapeLibrary::load (TapeEngine& e, const juce::File& folder, UiState& ui)
+{
+    auto json = readJson (folder);
+    if (! json.isObject())
+        return juce::Result::fail ("That tape's info file is missing or damaged.");
+
+    e.beginSwap();
+    e.clearAllAudio();
+    e.resetMixer();
+
+    juce::String problems;
+    const auto tapeLen = e.getTapeLength();
+
+    ui.trackNames = {};
+    if (auto* trackList = json["tracks"].getArray())
+    {
+        for (int t = 0; t < juce::jmin (TapeEngine::numTracks, trackList->size()); ++t)
+        {
+            const auto& to = trackList->getReference (t);
+            auto& tr = e.track (t);
+            e.setStereoDirect (t, (bool) getOr (to, "stereo", false));
+            tr.level = (float) (double) getOr (to, "level", 0.8);
+            tr.pan = (float) (double) getOr (to, "pan", 0.0);
+            tr.muted = (bool) getOr (to, "muted", false);
+            tr.inputChannel = (int) getOr (to, "input", t);
+            ui.trackNames[(size_t) t] = getOr (to, "name", juce::String()).toString();
+        }
+    }
+
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+    {
+        const auto file = trackFile (folder, t);
+        if (! file.existsAsFile())
+            continue;
+
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+        if (reader == nullptr)
+        {
+            problems << "Track " << (t + 1) << " couldn't be read.\n";
+            continue;
+        }
+
+        const int numCh = juce::jmin (e.track (t).stereo.load() ? 2 : 1, (int) reader->numChannels);
+        const auto total = std::min<int64_t> (reader->lengthInSamples, tapeLen - 4);
+        constexpr int chunk = 1 << 16;
+        for (int64_t start = 0; start < total; start += chunk)
+        {
+            const int n = (int) std::min<int64_t> (chunk, total - start);
+            float* dest[2] = { e.trackData (t, 0) + start, e.trackData (t, 1) + start };
+            reader->read (dest, numCh, start, n);
+        }
+        // a mono file on a stereo track: mirror it so both sides play
+        if (e.track (t).stereo.load() && reader->numChannels == 1)
+            std::copy (e.trackData (t, 0), e.trackData (t, 0) + total, e.trackData (t, 1));
+
+        e.setTrackExtent (t, total > 0 ? total - 1 : 0);
+    }
+
+    e.setVarispeed ((double) getOr (json, "varispeed", 0.0));
+    e.setLoopEnabled ((bool) getOr (json, "loopEnabled", false));
+    e.soundOnSound = (bool) getOr (json, "soundOnSound", false);
+    e.overdubKeep = (float) (double) getOr (json, "keep", 1.0);
+    e.setTransportDirect ((double) getOr (json, "position", 0.0), (double) getOr (json, "zero", 0.0),
+                          (juce::int64) getOr (json, "loopIn", -1), (juce::int64) getOr (json, "loopOut", -1));
+
+    loaded = folder;
+    loadedJson = json;
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+        savedGenerations[(size_t) t] = e.track (t).audioGeneration.load();
+    savedSettingsJson = toJson (buildSettings (e, ui));
+
+    e.endSwap();
+
+    return problems.isEmpty() ? juce::Result::ok() : juce::Result::fail (problems.trim());
+}

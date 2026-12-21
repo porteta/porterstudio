@@ -28,6 +28,7 @@ public:
         std::atomic<float> level { 0.8f }, pan { 0.0f };   // pan acts as balance on stereo tracks
         std::atomic<float> peak[2] { 0.0f, 0.0f };
         std::atomic<int64_t> extent { 0 };                  // last tape sample written, 0 = empty
+        std::atomic<uint32_t> audioGeneration { 0 };        // bumps whenever the track's audio changes
 
         // audio thread only
         float recGain = 0.0f, prevIn[2] { 0.0f, 0.0f };
@@ -63,13 +64,20 @@ public:
 
     double getReportedLatencyMs() const  { return 1000.0 * deviceLatencySamples.load() / deviceRate.load(); }
     std::atomic<double> userLatencyMs { 0.0 };
+
+    // Pass armed tracks' inputs to the output. Off by default: most interfaces monitor the
+    // input directly, and hearing it again through the app doubles it.
+    std::atomic<bool> monitorInputs { false };
     std::atomic<float> masterLevel { 0.9f };
+    std::atomic<float> outputPeak[2] { 0.0f, 0.0f };   // post-master, read + reset by the UI
 
     // Loop + sound-on-sound (message thread). Loop points are set at the current tape position.
     static constexpr double minLoopSeconds = 0.05;
     void setLoopInHere();
     void setLoopOutHere();
+    void setLoopPoints (int64_t newIn, int64_t newOut);   // tape samples; ordered + clamped
     void setLoopEnabled (bool shouldLoop)   { loopEnabled = shouldLoop; }
+    void locateTo (double tapeSample);                     // move the playhead (ignored while recording)
     bool isLoopEnabled() const              { return loopEnabled.load(); }
     bool hasValidLoop() const;
     double getLoopInCounterSeconds() const  { return ((double) loopIn.load()  - zeroPos.load()) / tapeRate; }
@@ -84,20 +92,37 @@ public:
     std::atomic<float> overdubKeep { 1.0f };
 
     bool eraseTrack (int index);   // only while stopped
-    juce::Result exportStems (const juce::File& folder, bool applyVarispeed);
+
+    // ---- Tape swapping / persistence (message thread) ----
+    // beginSwap() silences the engine and waits for the audio thread to let go of the tape;
+    // everything between beginSwap() and endSwap() may touch the buffers and transport directly.
+    void beginSwap();
+    void endSwap()                                  { swapping = false; }
+    void clearAllAudio();                           // swap only
+    float* trackData (int t, int channel)           { return tape[(size_t) t][(size_t) channel]; }
+    int64_t getTapeLength() const                   { return tapeLength; }
+    void setTrackExtent (int t, int64_t lastSample);
+    void setStereoDirect (int t, bool stereo)       { tracks[(size_t) t].stereo = stereo; }
+    void setTransportDirect (double position, double zero, int64_t in, int64_t out); // swap only
+    void resetMixer();
+    double getPositionSamples() const               { return publishedPos.load(); }
+    double getZeroSamples() const                   { return zeroPos.load(); }
+    int64_t getLoopInSample() const                 { return loopIn.load(); }
+    int64_t getLoopOutSample() const                { return loopOut.load(); }
+    bool isFullyStopped() const { return mode == Mode::stopped && publishedSpeed.load() == 0.0; }
+    // trackNames (optional) go into the file names, e.g. "... - 2 Vocals.wav"
+    juce::Result exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames = {});
 
     // AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
                                            float* const* outputChannelData, int numOutputChannels,
                                            int numSamples, const juce::AudioIODeviceCallbackContext&) override;
     void audioDeviceAboutToStart (juce::AudioIODevice*) override;
-    void audioDeviceStopped() override {}
+    void audioDeviceStopped() override { audioRunning = false; }
 
 private:
     float readHermite (const float* data, double position) const noexcept;
     void locateToLoopInIfOutside();
-    bool isFullyStopped() const { return mode == Mode::stopped && publishedSpeed.load() == 0.0; }
-
     std::array<Track, numTracks> tracks;
     std::array<std::array<float*, 2>, numTracks> tape {};   // [track][channel]
     int64_t tapeLength = 0;
@@ -112,6 +137,9 @@ private:
     std::atomic<bool> loopEnabled { false };
     std::atomic<int> loopPasses { 0 };
     std::atomic<double> locateRequest { -1.0 };
+    std::atomic<bool> loopEdited { false };
+    std::atomic<bool> swapping { false }, audioRunning { false };
+    std::atomic<uint32_t> callbackCount { 0 };
 
     // audio thread only
     double pos = 0.0, writePos = 0.0, curSpeed = 0.0;

@@ -1,5 +1,6 @@
 // Headless checks for the tape engine: drives the audio callback directly.
 #include "../Source/TapeEngine.h"
+#include "../Source/TapeLibrary.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -191,6 +192,118 @@ int main()
         ok &= check ("3 S-O-S passes, keep 100% (x one pass)", loopLayerLevel (true, 1.0f, 3, in, outS, inLoop) / one, 3.0, 0.03);
         ok &= check ("2 S-O-S passes, keep 50% (x one pass)",  loopLayerLevel (true, 0.5f, 2, in, outS, inLoop) / one, 1.5, 0.02);
         ok &= check ("2 replace passes (x one pass)",          loopLayerLevel (false, 1.0f, 2, in, outS, inLoop) / one, 1.0, 0.02);
+    }
+
+    {
+        // Save a tape, load it into a fresh engine, and check audio + settings survive.
+        juce::TemporaryFile tempRoot;
+        TapeLibrary lib (tempRoot.getFile());
+        auto folder = lib.createTape ("Song idea");
+
+        TapeEngine a;
+        TapeLibrary::UiState ui;
+        ok &= check ("load empty tape (1 = ok)", lib.load (a, folder, ui).wasOk() ? 1 : 0, 1, 0);
+
+        a.setTrackStereo (0, true);
+        a.track (0).armed = true;
+        a.track (2).armed = true;
+        a.track (2).inputChannel = 1;
+        a.toggleRecord();       run (a, 2.0, 400.0, phase, nullptr, nullptr, 700.0);
+        a.stop();               run (a, 0.5, 0, phase);
+        a.track (0).armed = a.track (2).armed = false;
+        a.track (2).level = 0.5f;
+        a.track (2).pan = -0.25f;
+        a.track (5).muted = true;
+        a.setVarispeed (0.05);
+        a.setLoopEnabled (true);
+        a.soundOnSound = true;
+        a.overdubKeep = 0.7f;
+        ui.trackNames[2] = "Bass DI";
+        ok &= check ("needs save after recording (1 = yes)", lib.needsSave (a, ui) ? 1 : 0, 1, 0);
+        ok &= check ("save (1 = ok)", lib.save (a, ui).wasOk() ? 1 : 0, 1, 0);
+        ok &= check ("clean after save (0 = clean)", lib.needsSave (a, ui) ? 1 : 0, 0, 0);
+        ok &= check ("wrote track1.wav + track3.wav only", (folder.getChildFile ("track1.wav").existsAsFile() ? 1 : 0)
+                                                             + (folder.getChildFile ("track3.wav").existsAsFile() ? 1 : 0)
+                                                             + (folder.getChildFile ("track2.wav").existsAsFile() ? 10 : 0), 2, 0);
+
+        TapeEngine b;
+        TapeLibrary lib2 (tempRoot.getFile());
+        TapeLibrary::UiState ui2;
+        ok &= check ("reload (1 = ok)", lib2.load (b, folder, ui2).wasOk() ? 1 : 0, 1, 0);
+        double maxDiff = 0;
+        for (int t2 : { 0, 2 })
+            for (int c = 0; c < (t2 == 0 ? 2 : 1); ++c)
+                for (int64_t k = 0; k <= a.track (t2).extent.load(); ++k)
+                    maxDiff = std::max (maxDiff, (double) std::abs (a.trackData (t2, c)[k] - b.trackData (t2, c)[k]));
+        ok &= check ("audio identical after reload (max diff)", maxDiff, 0.0, 0.0);
+        ok &= check ("extent restored", (double) b.track (0).extent.load(), (double) a.track (0).extent.load(), 0);
+        ok &= check ("track 1 stereo restored", b.track (0).stereo.load() ? 1 : 0, 1, 0);
+        ok &= check ("track 3 level", b.track (2).level.load(), 0.5, 1e-6);
+        ok &= check ("track 3 pan", b.track (2).pan.load(), -0.25, 1e-6);
+        ok &= check ("track 6 muted", b.track (5).muted.load() ? 1 : 0, 1, 0);
+        ok &= check ("varispeed", b.getVarispeed(), 0.05, 1e-9);
+        ok &= check ("keep", b.overdubKeep.load(), 0.7, 1e-6);
+        ok &= check ("track 3 name restored", ui2.trackNames[2] == "Bass DI" ? 1 : 0, 1, 0);
+        ok &= check ("unnamed track stays empty", ui2.trackNames[0].isEmpty() ? 1 : 0, 1, 0);
+        ok &= check ("position restored (s)", b.getAbsoluteSeconds(), a.getAbsoluteSeconds(), 1e-6);
+        ok &= check ("clean right after load (0 = clean)", lib2.needsSave (b, ui2) ? 1 : 0, 0, 0);
+
+        // Loading a different (empty) tape clears the machine.
+        auto other = lib2.createTape ("Another");
+        lib2.load (b, other, ui2);
+        ok &= check ("empty tape after swap (extent)", (double) b.track (0).extent.load(), 0, 0);
+        ok &= check ("mixer reset after swap (stereo)", b.track (0).stereo.load() ? 1 : 0, 0, 0);
+
+        lib2.renameTape (folder, "Renamed idea");
+        ok &= check ("rename persisted", TapeLibrary::readInfo (folder).name == "Renamed idea" ? 1 : 0, 1, 0);
+        auto dup = lib2.duplicateTape (folder);
+        ok &= check ("duplicate has audio + name", (dup.getChildFile ("track1.wav").existsAsFile()
+                                                    && TapeLibrary::readInfo (dup).name == "Renamed idea (copy)") ? 1 : 0, 1, 0);
+        ok &= check ("library lists 3 tapes", lib2.listTapes().size(), 3, 0);
+        tempRoot.getFile().deleteRecursively();
+    }
+
+    {
+        // Armed track: input shows on the meter but only reaches the output with monitoring on.
+        TapeEngine e;
+        e.track (0).armed = true;
+        std::vector<float> out;
+        double ph = 0;
+        run (e, 0.2, 500.0, ph, &out);
+        float outPeak = 0;
+        for (auto v : out) outPeak = std::max (outPeak, std::abs (v));
+        ok &= check ("monitoring off: armed input not in output", outPeak, 0.0, 1e-6);
+        ok &= check ("monitoring off: meter still shows input", e.track (0).peak[0].exchange (0.0f), 0.5, 0.01);
+
+        e.monitorInputs = true;
+        out.clear();
+        run (e, 0.2, 500.0, ph, &out);
+        outPeak = 0;
+        for (auto v : out) outPeak = std::max (outPeak, std::abs (v));
+        ok &= check ("monitoring on: armed input in output", outPeak > 0.1f ? 1 : 0, 1, 0);
+    }
+
+    {
+        TapeEngine e;
+        double ph = 0;
+        e.setLoopPoints ((int64_t) (2.0 * fs), (int64_t) (1.0 * fs));   // reversed on purpose
+        ok &= check ("setLoopPoints orders in/out (in s)", e.getLoopInCounterSeconds(), 1.0, 1e-9);
+        e.setLoopEnabled (true);
+        e.play();               run (e, 1.6, 0, ph);
+        ok &= check ("playing inside 1-2 s loop", (e.getAbsoluteSeconds() >= 1.0 && e.getAbsoluteSeconds() < 2.0) ? 1 : 0, 1, 0);
+        e.setLoopPoints ((int64_t) (0.2 * fs), (int64_t) (0.6 * fs));   // shrink/move loop behind the playhead
+        run (e, 0.05, 0, ph);
+        ok &= check ("jumps into edited loop", (e.getAbsoluteSeconds() >= 0.2 && e.getAbsoluteSeconds() < 0.6) ? 1 : 0, 1, 0);
+        bool stayed = true;
+        for (int b = 0; b < 100; ++b)
+        {
+            run (e, block / fs, 0, ph);
+            if (e.getAbsoluteSeconds() < 0.19 || e.getAbsoluteSeconds() > 0.61) stayed = false;
+        }
+        ok &= check ("stays in edited loop", stayed ? 1 : 0, 1, 0);
+        e.setLoopEnabled (false);
+        e.locateTo (5.0 * fs);  run (e, 0.02, 0, ph);
+        ok &= check ("locateTo moves playhead (s)", e.getAbsoluteSeconds(), 5.0, 0.05);
     }
 
     std::printf (ok ? "\nAll engine checks passed.\n" : "\nSOME CHECKS FAILED.\n");

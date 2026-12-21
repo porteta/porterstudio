@@ -2,7 +2,7 @@
 #include "MainComponent.h"
 #include "PortaLookAndFeel.h"
 
-class FourTrackApplication : public juce::JUCEApplication
+class TrackerApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override    { return JUCE_APPLICATION_NAME_STRING; }
@@ -15,7 +15,10 @@ public:
     {
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
 
-        // Dev aid: `FourTrack --snapshot out.png` renders the main window to a PNG and quits.
+        if (! isSnapshotRun())
+            migrateFromFourTrack();
+
+        // Dev aid: `Tracker --snapshot out.png` renders the main window to a PNG and quits.
         if (isSnapshotRun())
         {
             auto args = getCommandLineParameterArray();
@@ -23,7 +26,8 @@ public:
             juce::Timer::callAfterDelay (300, [out]
             {
                 MainComponent ui (false);
-                ui.setSize (1200, 680);
+                ui.setSize (1440, 720);
+                ui.refreshDisplays();
                 auto image = ui.createComponentSnapshot (ui.getLocalBounds(), true, 2.0f);
                 out.deleteFile();
                 juce::FileOutputStream stream (out);
@@ -52,7 +56,7 @@ public:
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
             setResizable (true, true);
-            setResizeLimits (1000, 600, 2400, 1400);
+            setResizeLimits (1300, 640, 2800, 1600);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
         }
@@ -64,8 +68,41 @@ public:
     };
 
 private:
+    // One-time move of the library and settings from the app's old name ("FourTrack").
+    static void migrateFromFourTrack()
+    {
+        const auto music = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+        const auto oldTapes = music.getChildFile ("FourTrack").getChildFile ("Tapes");
+        const auto newTapes = music.getChildFile ("Tracker").getChildFile ("Tapes");
+
+        if (oldTapes.isDirectory() && ! newTapes.exists()
+            && juce::SystemStats::getEnvironmentVariable ("TRACKER_LIBRARY", {}).isEmpty())
+        {
+            newTapes.getParentDirectory().createDirectory();
+            if (oldTapes.moveFileTo (newTapes))
+                if (auto oldParent = oldTapes.getParentDirectory(); oldParent.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0)
+                    oldParent.deleteFile();
+        }
+
+        const auto support = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Application Support");
+        const auto oldSettings = support.getChildFile ("FourTrack").getChildFile ("FourTrack.settings");
+        const auto newSettings = support.getChildFile ("Tracker").getChildFile ("Tracker.settings");
+
+        if (oldSettings.existsAsFile() && ! newSettings.exists())
+        {
+            newSettings.getParentDirectory().createDirectory();
+            // keep the audio device choice; point "last tape" at the moved library
+            const auto text = oldSettings.loadFileAsString().replace (oldTapes.getFullPathName(), newTapes.getFullPathName());
+            if (newSettings.replaceWithText (text))
+            {
+                oldSettings.deleteFile();
+                oldSettings.getParentDirectory().deleteFile();   // only succeeds if empty
+            }
+        }
+    }
+
     PortaLookAndFeel lookAndFeel;
     std::unique_ptr<MainWindow> mainWindow;
 };
 
-START_JUCE_APPLICATION (FourTrackApplication)
+START_JUCE_APPLICATION (TrackerApplication)
