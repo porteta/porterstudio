@@ -1,16 +1,16 @@
 cmake_minimum_required(VERSION 3.22)
-project(Tracker VERSION 0.1.0)
+project(PorterStudio VERSION 0.1.0)
 
 add_subdirectory(JUCE)
 
-juce_add_gui_app(Tracker
-    PRODUCT_NAME "Tracker"
+juce_add_gui_app(PorterStudio
+    PRODUCT_NAME "PorterStudio"
     COMPANY_NAME "local"
-    BUNDLE_ID com.local.tracker
+    BUNDLE_ID com.local.porterstudio
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "Tracker records from your audio interface.")
+    MICROPHONE_PERMISSION_TEXT "PorterStudio records from your audio interface.")
 
-target_sources(Tracker PRIVATE
+target_sources(PorterStudio PRIVATE
     Source/Main.cpp
     Source/TapeEngine.cpp
     Source/LatencyCalibrator.cpp
@@ -19,15 +19,15 @@ target_sources(Tracker PRIVATE
     Source/TapeLibrary.cpp
     Source/TapeRack.cpp)
 
-target_compile_features(Tracker PRIVATE cxx_std_20)
+target_compile_features(PorterStudio PRIVATE cxx_std_20)
 
-target_compile_definitions(Tracker PRIVATE
+target_compile_definitions(PorterStudio PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
-    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:Tracker,JUCE_PRODUCT_NAME>"
-    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Tracker,JUCE_VERSION>")
+    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:PorterStudio,JUCE_PRODUCT_NAME>"
+    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:PorterStudio,JUCE_VERSION>")
 
-target_link_libraries(Tracker
+target_link_libraries(PorterStudio
     PRIVATE
         juce::juce_audio_utils
     PUBLIC

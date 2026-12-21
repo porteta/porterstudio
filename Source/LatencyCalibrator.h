@@ -4,7 +4,7 @@
 #include <atomic>
 #include <vector>
 
-// Measures the real round trip from Tracker's output back into one of its inputs, through
+// Measures the real round trip from PorterStudio's output back into one of its inputs, through
 // whatever loopback the user has set up (a cable, or a mic in front of a speaker).
 //
 // It plays short bursts of noise, each with a different noise pattern, records the chosen

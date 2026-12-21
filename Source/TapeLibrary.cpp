@@ -21,10 +21,10 @@ TapeLibrary::TapeLibrary (juce::File rootFolder) : root (std::move (rootFolder))
 juce::File TapeLibrary::defaultRoot()
 {
     // Dev aid: point the app at another library (e.g. for screenshots or testing).
-    if (auto custom = juce::SystemStats::getEnvironmentVariable ("TRACKER_LIBRARY", {}); custom.isNotEmpty())
+    if (auto custom = juce::SystemStats::getEnvironmentVariable ("PORTERSTUDIO_LIBRARY", {}); custom.isNotEmpty())
         return juce::File (custom);
 
-    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Tracker").getChildFile ("Tapes");
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("PorterStudio").getChildFile ("Tapes");
 }
 
 juce::File TapeLibrary::trackFile (const juce::File& folder, int track)

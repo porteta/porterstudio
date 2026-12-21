@@ -226,7 +226,7 @@ private:
     juce::Slider keepKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Label keepLabel { {}, "KEEP" };
     juce::ToggleButton exportVarispeed { "Export at current pitch" };
-    juce::ToggleButton monitorInputs { "Monitor inputs through Tracker" };
+    juce::ToggleButton monitorInputs { "Monitor inputs through PorterStudio" };
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TooltipWindow tooltips { this, 600 };

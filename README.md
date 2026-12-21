@@ -1,4 +1,4 @@
-# Tracker
+# PorterStudio
 
 A cassette-style multitrack recorder for macOS (JUCE / C++), inspired by the 4-track Portastudio workflow: 8 tracks, each mono or stereo, punch in and out, varispeed, shuttle, and bouncing (soon).
 
@@ -7,7 +7,7 @@ A cassette-style multitrack recorder for macOS (JUCE / C++), inspired by the 4-t
 git submodule update --init
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-open build/Tracker_artefacts/Release/Tracker.app
+open build/PorterStudio_artefacts/Release/PorterStudio.app
 ```
 Engine tests: `cmake --build build --target EngineTests && ./build/EngineTests_artefacts/Release/EngineTests`
 
@@ -32,7 +32,7 @@ Engine tests: `cmake --build build --target EngineTests && ./build/EngineTests_a
 - Recording at varispeed resamples the input into tape time, so recording slow and playing at 0% sounds higher, like real tape.
 - Overdub latency: input is written where the tape was one round trip ago (the device's reported latency plus the trim), so overdubs line up with what you heard, including when recording starts from a stop.
 - Calibrate... (next to the trim) measures the real round trip through a loopback cable or a mic in front of a speaker and sets the trim. The dialog walks through hookup, input choice and level, then plays 8 noise clicks and finds them by cross-correlation. The trim is saved per interface, sample rate and buffer size. A setup that hasn't been measured borrows a measurement from the same interface and says so.
-- Input monitoring: armed tracks don't send their input to the output by default, because your interface's direct monitoring already plays it. Their meters still show input level. Turn on "Monitor inputs through Tracker" (bottom of the rack) if your interface has no direct monitoring.
+- Input monitoring: armed tracks don't send their input to the output by default, because your interface's direct monitoring already plays it. Their meters still show input level. Turn on "Monitor inputs through PorterStudio" (bottom of the rack) if your interface has no direct monitoring.
 - MASTER strip: master fader and a stereo output meter with a clip light (click the light to reset it).
 - TAPE timeline (TRANSPORT panel): the whole tape, with recorded sections in green (brighter where more tracks have audio), the loop (red) and the playhead. Click or drag to move the tape there (ignored while recording). The scale is always the full 15-minute tape.
 - Loop bar (LOOP panel): drag the amber IN/OUT handles to resize the loop, drag inside it to move it, or drag elsewhere to draw a new loop (this turns LOOP on). Click to move the tape. Hold Shift for fine moves. Changes apply live; if the playhead ends up outside the loop, it jumps to the loop start.
@@ -42,7 +42,7 @@ Engine tests: `cmake --build build --target EngineTests && ./build/EngineTests_a
 ## Tapes
 The rack on the left is your tape library, one tape per song idea. Click a tape to swap it in; the current tape is saved first. Track names (double-click the name under a track number) are saved with the tape and used in exported stem file names. Double-click to rename, right-click to duplicate or move to the Trash.
 
-Tapes live in `~/Music/Tracker/Tapes/`. Each one is a folder with `tape.json` (name, track names, mixer, pitch, loop, counter) and one 32-bit float WAV per recorded track. The tape autosaves every couple of seconds while stopped, on swap and on quit. Set `TRACKER_LIBRARY=/some/folder` to use a different library.
+Tapes live in `~/Music/PorterStudio/Tapes/`. Each one is a folder with `tape.json` (name, track names, mixer, pitch, loop, counter) and one 32-bit float WAV per recorded track. The tape autosaves every couple of seconds while stopped, on swap and on quit. Set `PORTERSTUDIO_LIBRARY=/some/folder` to use a different library.
 
 ## Roadmap
 4. Mixer EQ, aux, and bounce routing (any tracks → a target track)

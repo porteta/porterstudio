@@ -4,24 +4,24 @@
 namespace
 {
     const char* cableSteps =
-        "1.  Run a cable from an output that plays Tracker (a spare line out, monitor out or headphone out) "
+        "1.  Run a cable from an output that plays PorterStudio (a spare line out, monitor out or headphone out) "
         "into a spare input channel.\n\n"
         "2.  Keep that channel out of the mix you're listening to. On a mixer like the L12, pull its fader "
         "down or take it off the master bus, or the clicks will feed back into themselves.\n\n"
-        "3.  Turn your speakers or headphones down a bit. Tracker plays short clicks while it measures.";
+        "3.  Turn your speakers or headphones down a bit. PorterStudio plays short clicks while it measures.";
 
     const char* micSteps =
-        "1.  Put a mic close to the speaker that plays Tracker, a few centimetres away. Every 34 cm of air "
+        "1.  Put a mic close to the speaker that plays PorterStudio, a few centimetres away. Every 34 cm of air "
         "adds 1 ms that isn't part of your real recording path.\n\n"
         "2.  Keep that mic's channel out of the speaker mix (fader down or off the master bus) so it can't feed back.\n\n"
-        "3.  Keep the room quiet while measuring. Tracker plays short clicks through the speaker.";
+        "3.  Keep the room quiet while measuring. PorterStudio plays short clicks through the speaker.";
 
     const char* levelText =
         "Pick the input the loopback comes into, then play the test clicks and set that input's gain "
         "so the meter sits in the green. Anything from quiet to fairly loud works; avoid the red.";
 
     const char* measureText =
-        "Tracker stops the tape, plays 8 clicks (about 3 seconds) and finds each one on the input. "
+        "PorterStudio stops the tape, plays 8 clicks (about 3 seconds) and finds each one on the input. "
         "Nothing is recorded to your tape.";
 
     juce::String signedMs (double ms)   { return (ms >= 0.0 ? "+" : "") + juce::String (ms, 1) + " ms"; }

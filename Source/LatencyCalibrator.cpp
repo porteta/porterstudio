@@ -149,7 +149,7 @@ LatencyCalibrator::Result LatencyCalibrator::analyseCapture (const std::vector<f
 
     if (r.inputPeak < 0.001f)   // about -60 dBFS
     {
-        r.problem = "Tracker didn't hear anything on that input. Check the cable or mic, and that you picked the right input.";
+        r.problem = "PorterStudio didn't hear anything on that input. Check the cable or mic, and that you picked the right input.";
         return r;
     }
 
@@ -214,7 +214,7 @@ LatencyCalibrator::Result LatencyCalibrator::analyseCapture (const std::vector<f
 
     if (lags.empty())
     {
-        r.problem = "Tracker heard sound on that input, but not its clicks. Make sure the input is fed by Tracker's output "
+        r.problem = "PorterStudio heard sound on that input, but not its clicks. Make sure the input is fed by PorterStudio's output "
                     "(not just a live mic), and that nothing else is playing.";
         return r;
     }

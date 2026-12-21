@@ -937,10 +937,10 @@ void ChannelStrip::resized()
 MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
 {
     juce::PropertiesFile::Options opts;
-    opts.applicationName = "Tracker";
+    opts.applicationName = "PorterStudio";
     opts.filenameSuffix = ".settings";
     opts.osxLibrarySubFolder = "Application Support";
-    opts.folderName = "Tracker";
+    opts.folderName = "PorterStudio";
     settingsFile = std::make_unique<juce::PropertiesFile> (opts);
 
     rack.onLoad      = [this] (const juce::File& f) { switchToTape (f); };
@@ -1063,7 +1063,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     // Off by default (interfaces usually monitor inputs directly); remembered between launches.
     monitorInputs.setToggleState (settingsFile->getBoolValue ("monitorInputs", false), juce::dontSendNotification);
     engine.monitorInputs = monitorInputs.getToggleState();
-    monitorInputs.setTooltip ("Hear armed tracks' inputs through Tracker. Leave off if your interface "
+    monitorInputs.setTooltip ("Hear armed tracks' inputs through PorterStudio. Leave off if your interface "
                               "monitors inputs directly, or you'll hear them twice.");
     monitorInputs.onClick = [this]
     {
@@ -1339,7 +1339,7 @@ void MainComponent::refreshRack()
     if (auto* window = findParentComponentOfClass<juce::DocumentWindow>())
     {
         const auto name = TapeLibrary::readInfo (library.getLoadedTape()).name;
-        window->setName (library.getLoadedTape() == juce::File() ? "Tracker" : "Tracker  -  " + name);
+        window->setName (library.getLoadedTape() == juce::File() ? "PorterStudio" : "PorterStudio  -  " + name);
     }
 }
 

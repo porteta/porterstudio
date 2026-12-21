@@ -3,7 +3,7 @@
 #include "PortaLookAndFeel.h"
 #include "CalibrationDialog.h"
 
-class TrackerApplication : public juce::JUCEApplication
+class PorterStudioApplication : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override    { return JUCE_APPLICATION_NAME_STRING; }
@@ -17,10 +17,10 @@ public:
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
 
         if (! isSnapshotRun())
-            migrateFromFourTrack();
+            migrateFromOldNames();
 
-        // Dev aid: `Tracker --snapshot out.png` renders the main window to a PNG and quits.
-        // Dev aid: `Tracker --snapshot-calibrate out.png <step 1-3> [result]` renders the calibration dialog.
+        // Dev aid: `PorterStudio --snapshot out.png` renders the main window to a PNG and quits.
+        // Dev aid: `PorterStudio --snapshot-calibrate out.png <step 1-3> [result]` renders the calibration dialog.
         if (getCommandLineParameterArray().contains ("--snapshot-calibrate"))
         {
             auto args = getCommandLineParameterArray();
@@ -91,15 +91,21 @@ public:
     };
 
 private:
-    // One-time move of the library and settings from the app's old name ("FourTrack").
-    static void migrateFromFourTrack()
+    // One-time move of the library and settings from the app's old names ("Tracker", then "FourTrack").
+    static void migrateFromOldNames()
+    {
+        for (const auto* oldName : { "Tracker", "FourTrack" })
+            migrateFrom (oldName);
+    }
+
+    static void migrateFrom (const juce::String& oldName)
     {
         const auto music = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
-        const auto oldTapes = music.getChildFile ("FourTrack").getChildFile ("Tapes");
-        const auto newTapes = music.getChildFile ("Tracker").getChildFile ("Tapes");
+        const auto oldTapes = music.getChildFile (oldName).getChildFile ("Tapes");
+        const auto newTapes = music.getChildFile ("PorterStudio").getChildFile ("Tapes");
 
         if (oldTapes.isDirectory() && ! newTapes.exists()
-            && juce::SystemStats::getEnvironmentVariable ("TRACKER_LIBRARY", {}).isEmpty())
+            && juce::SystemStats::getEnvironmentVariable ("PORTERSTUDIO_LIBRARY", {}).isEmpty())
         {
             newTapes.getParentDirectory().createDirectory();
             if (oldTapes.moveFileTo (newTapes))
@@ -108,13 +114,13 @@ private:
         }
 
         const auto support = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Application Support");
-        const auto oldSettings = support.getChildFile ("FourTrack").getChildFile ("FourTrack.settings");
-        const auto newSettings = support.getChildFile ("Tracker").getChildFile ("Tracker.settings");
+        const auto oldSettings = support.getChildFile (oldName).getChildFile (oldName + ".settings");
+        const auto newSettings = support.getChildFile ("PorterStudio").getChildFile ("PorterStudio.settings");
 
         if (oldSettings.existsAsFile() && ! newSettings.exists())
         {
             newSettings.getParentDirectory().createDirectory();
-            // keep the audio device choice; point "last tape" at the moved library
+            // keep the audio device choice and latency calibration; point "last tape" at the moved library
             const auto text = oldSettings.loadFileAsString().replace (oldTapes.getFullPathName(), newTapes.getFullPathName());
             if (newSettings.replaceWithText (text))
             {
@@ -128,4 +134,4 @@ private:
     std::unique_ptr<MainWindow> mainWindow;
 };
 
-START_JUCE_APPLICATION (TrackerApplication)
+START_JUCE_APPLICATION (PorterStudioApplication)

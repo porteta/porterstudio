@@ -642,7 +642,7 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
 
         const int numCh = tracks[(size_t) t].stereo ? 2 : 1;
         const auto name = juce::File::createLegalFileName (trackNames[t].trim());
-        auto file = folder.getChildFile ("Tracker " + stamp + " - " + juce::String (t + 1) + " "
+        auto file = folder.getChildFile ("PorterStudio " + stamp + " - " + juce::String (t + 1) + " "
                                          + (name.isNotEmpty() ? name : "Track " + juce::String (t + 1))
                                          + (numCh == 2 ? " (stereo)" : "") + ".wav");
         std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
