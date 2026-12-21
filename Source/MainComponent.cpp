@@ -495,6 +495,219 @@ void LoopIndicator::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+TapeTimeline::TapeTimeline (TapeEngine& e) : engine (e)
+{
+    setTooltip ("The whole tape. Click or drag to move the tape there.");
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+void TapeTimeline::refresh()
+{
+    const double rate = TapeEngine::tapeRate;
+    const auto newPos = engine.getPositionSamples();
+    const auto newRec = (double) engine.getRecordedSeconds() * rate;
+    const auto newIn = engine.getLoopInSample(), newOut = engine.getLoopOutSample();
+    const bool newValid = engine.hasValidLoop(), newOn = engine.isLoopEnabled();
+    const bool newRecording = engine.isRecordEngaged() && engine.getMode() == TapeEngine::Mode::playing;
+    const double newZero = engine.getZeroSamples();
+
+    juce::ignoreUnused (rate);
+    const double newViewEnd = (double) engine.getTapeLength();   // always the whole tape
+
+    // recorded sections
+    bool audioChanged = false;
+    if (newRecording)
+    {
+        // the tape is being written: mark what the heads have passed over (forward moves only,
+        // so a loop wrap doesn't paint the whole stretch in between)
+        if (newPos > position && newPos - position < 2.0 * rate)
+            audioChanged = (markRecording (position, newPos), true);
+    }
+    else
+    {
+        for (int t = 0; t < TapeEngine::numTracks; ++t)
+        {
+            const auto& tr = engine.track (t);
+            if (! scannedOnce || tr.audioGeneration.load() != scannedGeneration[(size_t) t]
+                || tr.extent.load() != scannedExtent[(size_t) t])
+            {
+                rescanTrack (t);
+                audioChanged = true;
+            }
+        }
+        scannedOnce = true;
+    }
+
+    if (audioChanged || std::abs (newPos - position) > 1.0 || newRec != recorded || newIn != in || newOut != out
+        || newValid != loopValid || newOn != loopOn || newRecording != recording || newZero != zero
+        || newViewEnd != viewEnd)
+    {
+        position = newPos; recorded = newRec; in = newIn; out = newOut;
+        loopValid = newValid; loopOn = newOn; recording = newRecording; zero = newZero; viewEnd = newViewEnd;
+        repaint();
+    }
+}
+
+void TapeTimeline::rescanTrack (int t)
+{
+    auto& tr = engine.track (t);
+    scannedGeneration[(size_t) t] = tr.audioGeneration.load();
+    scannedExtent[(size_t) t] = tr.extent.load();
+
+    const auto numBuckets = (size_t) (engine.getTapeLength() / bucketSamples + 1);
+    auto& marks = hasAudio[(size_t) t];
+    marks.assign (numBuckets, 0);
+
+    const auto end = std::min (scannedExtent[(size_t) t] + 1, engine.getTapeLength());
+    const int channels = tr.stereo.load() ? 2 : 1;
+    for (int c = 0; c < channels; ++c)
+    {
+        const float* data = engine.trackData (t, c);
+        for (int64_t start = 0; start < end; start += bucketSamples)
+        {
+            auto& mark = marks[(size_t) (start / bucketSamples)];
+            if (mark != 0)
+                continue;
+            const auto n = (int) std::min<int64_t> (bucketSamples, end - start);
+            const auto range = juce::FloatVectorOperations::findMinAndMax (data + start, n);
+            if (std::max (-range.getStart(), range.getEnd()) > 1.0e-4f)   // about -80 dB
+                mark = 1;
+        }
+    }
+}
+
+void TapeTimeline::markRecording (double from, double to)
+{
+    const auto numBuckets = (size_t) (engine.getTapeLength() / bucketSamples + 1);
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+    {
+        if (! engine.track (t).armed.load())
+            continue;
+        auto& marks = hasAudio[(size_t) t];
+        if (marks.size() != numBuckets)
+            marks.assign (numBuckets, 0);
+        for (auto b = (size_t) (from / bucketSamples); b <= (size_t) (to / bucketSamples) && b < numBuckets; ++b)
+            marks[b] = 1;
+    }
+}
+
+juce::Rectangle<float> TapeTimeline::barArea() const
+{
+    return getLocalBounds().toFloat().reduced (8.0f, 0.0f).withTrimmedTop (4.0f).withHeight (12.0f);
+}
+
+double TapeTimeline::xToSample (float x) const
+{
+    const auto bar = barArea();
+    return juce::jlimit (0.0, viewEnd, (double) ((x - bar.getX()) / bar.getWidth()) * viewEnd);
+}
+
+float TapeTimeline::sampleToX (double sample) const
+{
+    const auto bar = barArea();
+    return bar.getX() + (float) (sample / viewEnd) * bar.getWidth();
+}
+
+void TapeTimeline::mouseDown (const juce::MouseEvent& e)
+{
+    engine.locateTo (xToSample ((float) e.x));   // ignored while recording
+}
+
+void TapeTimeline::mouseDrag (const juce::MouseEvent& e)
+{
+    engine.locateTo (xToSample ((float) e.x));
+}
+
+void TapeTimeline::paint (juce::Graphics& g)
+{
+    const auto bar = barArea();
+    const double rate = TapeEngine::tapeRate;
+
+    // tape: dark track
+    g.setColour (Porta::vfdBg);
+    g.fillRoundedRectangle (bar.expanded (1.0f), 2.0f);
+
+    // recorded sections in green, brighter where more tracks have audio
+    {
+        const auto numBuckets = (size_t) (engine.getTapeLength() / bucketSamples + 1);
+        size_t b = 0;
+        while (b < numBuckets)
+        {
+            auto countAt = [&] (size_t i)
+            {
+                int n = 0;
+                for (auto& marks : hasAudio)
+                    n += i < marks.size() ? marks[i] : 0;
+                return n;
+            };
+            const int n = countAt (b);
+            size_t e = b + 1;
+            while (e < numBuckets && countAt (e) == n)
+                ++e;
+            if (n > 0)
+            {
+                const float x0 = sampleToX ((double) b * bucketSamples);
+                const float x1 = std::max (x0 + 1.0f, sampleToX ((double) e * bucketSamples));
+                g.setColour (Porta::meterGreen.withAlpha (0.45f + 0.55f * (float) std::min (n, 4) / 4.0f));
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (x0, bar.getY(), std::min (x1, bar.getRight()), bar.getBottom()));
+            }
+            b = e;
+        }
+    }
+
+    // loop section: red brackets over the tape so the recorded colour still shows through
+    if (loopValid)
+    {
+        auto loopArea = juce::Rectangle<float>::leftTopRightBottom (sampleToX ((double) in), bar.getY(),
+                                                                   std::max (sampleToX ((double) in) + 2.0f, sampleToX ((double) out)), bar.getBottom());
+        g.setColour (Porta::vfdRed.withAlpha (loopOn ? 0.3f : 0.15f));
+        g.fillRect (loopArea);
+        g.setColour (Porta::vfdRed.withAlpha (loopOn ? 1.0f : 0.5f));
+        g.fillRect (loopArea.removeFromTop (2.0f));
+        g.fillRect (loopArea.removeFromBottom (2.0f));
+    }
+
+    // time ticks and labels, counted from the zero mark like the counter
+    const double viewSeconds = viewEnd / rate;
+    const double tickSeconds = viewSeconds <= 120.0 ? 10.0 : viewSeconds <= 300.0 ? 30.0 : 60.0;
+    g.setFont (juce::FontOptions (10.0f));
+    for (double t = 0.0; t <= viewSeconds + 0.001; t += tickSeconds)
+    {
+        const float x = sampleToX (t * rate);
+        const bool major = std::fmod (t, tickSeconds * 3.0) < 0.001;
+        g.setColour (Porta::text.withAlpha (major ? 0.6f : 0.3f));
+        g.fillRect (x - 0.5f, bar.getBottom() + 1.0f, 1.0f, major ? 4.0f : 2.0f);
+        if (major)
+        {
+            const double counterT = t - zero / rate;
+            const auto label = formatCounter (counterT).upToLastOccurrenceOf (".", false, false);
+            // keep the end labels inside the component
+            auto box = juce::Rectangle<float> (x - 30.0f, bar.getBottom() + 4.0f, 60.0f, 12.0f);
+            auto just = juce::Justification::centred;
+            if (box.getX() < 0.0f)                      { box.setX (0.0f); just = juce::Justification::centredLeft; }
+            if (box.getRight() > (float) getWidth())    { box.setX ((float) getWidth() - 60.0f); just = juce::Justification::centredRight; }
+            g.drawText (label, box, just);
+        }
+    }
+
+    // zero mark (only if set somewhere other than the start)
+    if (zero > 0.0 && zero <= viewEnd)
+    {
+        const float x = sampleToX (zero);
+        g.setColour (Porta::ledAmber.withAlpha (0.8f));
+        g.fillRect (x - 0.5f, bar.getY(), 1.0f, bar.getHeight());
+    }
+
+    // playhead: line with a triangle on top, red while recording
+    const float x = sampleToX (std::min (position, viewEnd));
+    g.setColour (recording ? Porta::ledRed : Porta::capCream);
+    g.fillRect (x - 1.0f, bar.getY() - 1.0f, 2.0f, bar.getHeight() + 2.0f);
+    juce::Path head;
+    head.addTriangle (x - 4.5f, bar.getY() - 4.0f, x + 4.5f, bar.getY() - 4.0f, x, bar.getY() + 1.0f);
+    g.fillPath (head);
+}
+
+//==============================================================================
 ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : engine (e), ui (u), index (i)
 {
     auto& tr = engine.track (index);
@@ -752,7 +965,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     pitchLabel.setColour (juce::Label::textColourId, Colours::text);
     addAndMakeVisible (pitchLabel);
     pitch.setRange (-TapeEngine::maxVarispeed * 100.0, TapeEngine::maxVarispeed * 100.0, 0.01);
-    pitch.setTextBoxStyle (juce::Slider::TextBoxRight, false, 150, 22);
+    pitch.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     pitch.textFromValueFunction = [] (double pct)
     {
         const auto st = PitchMarkers::semitonesForPercent (pct);
@@ -820,6 +1033,10 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     addAndMakeVisible (keepLabel);
     addAndMakeVisible (master);
     addAndMakeVisible (loopIndicator);
+    addAndMakeVisible (timeline);
+    tapeLabel.setColour (juce::Label::textColourId, Colours::text);
+    tapeLabel.setFont (pitchLabel.getFont());
+    addAndMakeVisible (tapeLabel);
 
     Porta::setLed (recButton, Porta::ledRed);
     Porta::setLed (playButton, Porta::ledGreen);
@@ -972,6 +1189,7 @@ void MainComponent::timerCallback()
     sosButton.setToggleState (engine.soundOnSound.load(), juce::dontSendNotification);
     keepKnob.setAlpha (engine.soundOnSound.load() ? 1.0f : 0.5f);
     loopIndicator.refresh();
+    timeline.refresh();
     master.refresh();
 
     const auto mode = engine.getMode();
@@ -1245,7 +1463,7 @@ void MainComponent::resized()
     latencyTrim.setBounds (top.removeFromLeft (260));
 
     r.removeFromTop (8);
-    auto bottom = r.removeFromBottom (136);
+    auto bottom = r.removeFromBottom (166);
     bottomBand = bottom.withX (rack.getRight()).withRight (getWidth()).withTrimmedTop (-10).withBottom (getHeight());
 
     master.setBounds (r.removeFromRight (120));
@@ -1272,6 +1490,12 @@ void MainComponent::resized()
         pitchLabel.setBounds (pitchRow.removeFromLeft (52));
         pitch.setBounds (pitchRow);
         pitchMarkers.setBounds (pitch.getX(), pitch.getBottom(), pitch.getWidth(), 22);   // same x/width as slider
+        p.removeFromTop (22 + 4);
+
+        // the whole tape, click to jump
+        auto timelineRow = p.removeFromTop (30);
+        tapeLabel.setBounds (timelineRow.removeFromLeft (52).withHeight (20));
+        timeline.setBounds (timelineRow);
     }
     {
         auto p = loopPanel.reduced (10, 6);

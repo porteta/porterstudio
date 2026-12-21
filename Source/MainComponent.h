@@ -124,6 +124,39 @@ private:
     int64_t dragStartIn = 0, dragStartOut = 0;
 };
 
+// Whole-tape overview under the pitch slider: recorded stretch, loop, zero mark and the
+// playhead. Click or drag anywhere to move the tape there.
+class TapeTimeline : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit TapeTimeline (TapeEngine&);
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+
+private:
+    juce::Rectangle<float> barArea() const;
+    double xToSample (float x) const;
+    float sampleToX (double sample) const;
+
+    TapeEngine& engine;
+    void rescanTrack (int t);
+    void markRecording (double from, double to);
+
+    double position = 0.0, recorded = 0.0, zero = 0.0, viewEnd = 1.0;
+    int64_t in = -1, out = -1;
+    bool loopValid = false, loopOn = false, recording = false;
+
+    // Which half-second stretches of each track hold audio. Rescanned from the tape whenever a
+    // track's audio changes outside of recording; while recording, filled in as the tape passes.
+    static constexpr int bucketSamples = TapeEngine::tapeRate / 2;
+    std::array<std::vector<uint8_t>, TapeEngine::numTracks> hasAudio;
+    std::array<uint32_t, TapeEngine::numTracks> scannedGeneration {};
+    std::array<int64_t, TapeEngine::numTracks> scannedExtent {};
+    bool scannedOnce = false;
+};
+
 class MainComponent : public juce::Component,
                       private juce::Timer,
                       private juce::ChangeListener
@@ -171,9 +204,10 @@ private:
     juce::OwnedArray<ChannelStrip> strips;
     MasterStrip master { engine };
     LoopIndicator loopIndicator { engine };
+    TapeTimeline timeline { engine };
     juce::Rectangle<int> transportPanel, loopPanel, topBand, bottomBand;
 
-    juce::Label counter, status, pitchLabel { {}, "PITCH" }, latencyLabel;
+    juce::Label counter, status, pitchLabel { {}, "PITCH" }, tapeLabel { {}, "TAPE" }, latencyLabel;
     juce::Slider pitch { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     PitchMarkers pitchMarkers { pitch };
     juce::Slider latencyTrim { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
