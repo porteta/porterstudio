@@ -176,6 +176,12 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void updateInputNames();
     void showAudioSettings();
+    void showCalibration();
+    juce::String latencyKeyPrefix() const;   // "latency <device> @ "
+    juce::String latencyKey() const;         // ... plus rate and buffer size
+    void loadTrimForDevice();
+    void saveTrim (double trimMs, bool measured);
+    bool loadingTrim = false;
     void exportStems();
 
     // tapes
@@ -207,7 +213,8 @@ private:
     TapeTimeline timeline { engine };
     juce::Rectangle<int> transportPanel, loopPanel, topBand, bottomBand;
 
-    juce::Label counter, status, pitchLabel { {}, "PITCH" }, tapeLabel { {}, "TAPE" }, latencyLabel;
+    juce::Label counter, status, pitchLabel { {}, "PITCH" }, tapeLabel { {}, "TAPE" }, latencyLabel, calibrationState;
+    juce::TextButton calibrateButton { "Calibrate..." };
     juce::Slider pitch { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     PitchMarkers pitchMarkers { pitch };
     juce::Slider latencyTrim { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };

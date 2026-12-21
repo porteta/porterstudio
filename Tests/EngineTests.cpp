@@ -52,9 +52,11 @@ namespace
 
     // Records `passes` loop passes of DC `value` onto track 1, then returns the steady output
     // level of the loop's middle on playback.
-    double loopLayerLevel (bool sos, float keep, int passes, double& loopInSec, double& loopOutSec, bool& stayedInLoop)
+    double loopLayerLevel (bool sos, float keep, int passes, double& loopInSec, double& loopOutSec, bool& stayedInLoop,
+                           double latencyMs = 0.0)
     {
         TapeEngine e;
+        e.userLatencyMs = latencyMs;
         e.play();               runDC (e, 0.6, 0.0f);
         e.setLoopInHere();      runDC (e, 1.0, 0.0f);
         e.setLoopOutHere();
@@ -191,6 +193,7 @@ int main()
         ok &= check ("2 S-O-S passes, keep 100% (x one pass)", loopLayerLevel (true, 1.0f, 2, in, outS, inLoop) / one, 2.0, 0.02);
         ok &= check ("3 S-O-S passes, keep 100% (x one pass)", loopLayerLevel (true, 1.0f, 3, in, outS, inLoop) / one, 3.0, 0.03);
         ok &= check ("2 S-O-S passes, keep 50% (x one pass)",  loopLayerLevel (true, 0.5f, 2, in, outS, inLoop) / one, 1.5, 0.02);
+        ok &= check ("3 S-O-S passes with 30 ms latency (x one)", loopLayerLevel (true, 1.0f, 3, in, outS, inLoop, 30.0) / one, 3.0, 0.03);
         ok &= check ("2 replace passes (x one pass)",          loopLayerLevel (false, 1.0f, 2, in, outS, inLoop) / one, 1.0, 0.02);
     }
 
@@ -329,6 +332,118 @@ int main()
         float playPeak = 0.0f;
         for (auto v : out) playPeak = std::max (playPeak, std::abs (v));
         ok &= check ("playback still audible after stop", playPeak > 0.05f ? 1 : 0, 1, 0);
+    }
+
+    {
+        // Latency calibration through a simulated loopback: output -> delay (+ gain, polarity,
+        // echo, noise) -> input, driven through the engine's own callback.
+        struct Loop { double delay; float gain, echoGain, noise; };
+        auto measure = [&] (Loop lp) -> LatencyCalibrator::Result
+        {
+            TapeEngine e;
+            if (! e.calibrator.startMeasurement (1, fs))
+                return {};
+            std::vector<float> history;   // everything the engine has output on the left channel
+            juce::Random rng (7);
+            std::vector<float> l (block), r (block), in0 (block), in1 (block);
+            auto played = [&] (double idx) -> float   // fractional read into the output history
+            {
+                if (idx < 0.0) return 0.0f;
+                const auto i = (size_t) idx;
+                const float f = (float) (idx - (double) i);
+                const float a = i < history.size() ? history[i] : 0.0f, b = i + 1 < history.size() ? history[i + 1] : 0.0f;
+                return a + (b - a) * f;
+            };
+            for (int guard = 0; e.calibrator.getState() == LatencyCalibrator::State::measuring && guard < 1000; ++guard)
+            {
+                const auto start = (double) history.size();
+                for (int i = 0; i < block; ++i)
+                {
+                    const double t = start + i;
+                    in0[(size_t) i] = 0.0f;
+                    in1[(size_t) i] = lp.gain * played (t - lp.delay) + lp.echoGain * played (t - lp.delay - 300.0)
+                                    + lp.noise * (rng.nextFloat() * 2.0f - 1.0f);
+                }
+                const float* ins[] = { in0.data(), in1.data() };
+                float* outs[] = { l.data(), r.data() };
+                e.audioDeviceIOCallbackWithContext (ins, 2, outs, 2, block, ctx);
+                history.insert (history.end(), l.begin(), l.end());
+            }
+            return e.calibrator.analyse();
+        };
+
+        auto cable = measure ({ 1523.0, 0.8f, 0.0f, 0.0f });
+        ok &= check ("calibrate: cable loopback found (1 = ok)", cable.ok ? 1 : 0, 1, 0);
+        ok &= check ("calibrate: cable round trip (samples)", cable.roundTripSamples, 1523.0, 0.05);
+
+        auto mic = measure ({ 2000.5, -0.05f, 0.025f, 0.002f });   // quiet, inverted, echo, noise
+        ok &= check ("calibrate: mic loopback found (1 = ok)", mic.ok ? 1 : 0, 1, 0);
+        ok &= check ("calibrate: mic round trip (samples)", mic.roundTripSamples, 2000.5, 0.1);
+        ok &= check ("calibrate: mic polarity flagged", mic.inverted ? 1 : 0, 1, 0);
+
+        auto silent = measure ({ 1000.0, 0.0f, 0.0f, 0.0f });
+        ok &= check ("calibrate: silence rejected (0 = rejected)", silent.ok ? 1 : 0, 0, 0);
+        ok &= check ("calibrate: silence explained", silent.problem.isNotEmpty() ? 1 : 0, 1, 0);
+
+        auto noiseOnly = measure ({ 1000.0, 0.0f, 0.0f, 0.1f });
+        ok &= check ("calibrate: unrelated noise rejected", noiseOnly.ok ? 1 : 0, 0, 0);
+
+        // the tape doesn't move while calibrating, and the engine plays normally afterwards
+        TapeEngine e;
+        e.play();
+        e.calibrator.startLevelCheck (0, fs);
+        double ph = 0;
+        run (e, 0.5, 0, ph);
+        ok &= check ("calibrate: tape holds still (s)", e.getAbsoluteSeconds(), 0.0, 1e-9);
+        e.calibrator.stop();
+        run (e, 0.5, 0, ph);
+        ok &= check ("calibrate: tape moves after stop (1 = yes)", e.getAbsoluteSeconds() > 0.1 ? 1 : 0, 1, 0);
+    }
+
+    {
+        // End to end: with the trim set to the loopback's round trip, an overdub of track 1's
+        // playback lands on track 2 at the same tape position.
+        auto overdubOffset = [&] (double delay, double trimMs) -> double
+        {
+            TapeEngine e;
+            auto* t1 = e.trackData (0, 0);
+            const int at = 24000;
+            for (int j = 0; j < 64; ++j)   // a smooth pulse at 0.5 s
+                t1[at + j] = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) j / 64.0f);
+            e.setTrackExtent (0, at + 64);
+            e.track (1).inputChannel = 1;
+            e.track (1).armed = true;
+            e.userLatencyMs = trimMs;
+            e.toggleRecord();
+            e.play();
+
+            std::vector<float> history, l (block), r (block), in0 (block, 0.0f), in1 (block);
+            for (int b = 0; b < (int) (1.5 * fs) / block; ++b)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const auto idx = (int64_t) history.size() + i - (int64_t) delay;
+                    in1[(size_t) i] = idx >= 0 && idx < (int64_t) history.size() ? history[(size_t) idx] : 0.0f;
+                }
+                const float* ins[] = { in0.data(), in1.data() };
+                float* outs[] = { l.data(), r.data() };
+                e.audioDeviceIOCallbackWithContext (ins, 2, outs, 2, block, ctx);
+                history.insert (history.end(), l.begin(), l.end());
+            }
+            e.stop();
+
+            auto peakIndex = [] (const float* d, int n)
+            {
+                int best = 0;
+                for (int i = 0; i < n; ++i) if (std::abs (d[i]) > std::abs (d[best])) best = i;
+                return best;
+            };
+            const int n = (int) (1.4 * fs);
+            return (double) (peakIndex (e.trackData (1, 0), n) - peakIndex (t1, n));
+        };
+        const double delay = 1700.0;
+        ok &= check ("overdub without trim is late (samples)", overdubOffset (delay, 0.0), delay, 15.0);
+        ok &= check ("overdub with measured trim (samples)", overdubOffset (delay, delay / fs * 1000.0), 0.0, 1.0);
     }
 
     std::printf (ok ? "\nAll engine checks passed.\n" : "\nSOME CHECKS FAILED.\n");

@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "PortaLookAndFeel.h"
+#include "CalibrationDialog.h"
 
 namespace Colours
 {
@@ -989,12 +990,24 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
 
     latencyLabel.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.7f));
     addAndMakeVisible (latencyLabel);
-    latencyTrim.setRange (-50.0, 50.0, 0.1);
+    latencyTrim.setRange (-100.0, 300.0, 0.1);
     latencyTrim.setTextValueSuffix (" ms");
     latencyTrim.setDoubleClickReturnValue (true, 0.0);
     latencyTrim.setTooltip ("Extra overdub alignment. Positive moves new recordings earlier.");
-    latencyTrim.onValueChange = [this] { engine.userLatencyMs = latencyTrim.getValue(); };
+    latencyTrim.onValueChange = [this]
+    {
+        engine.userLatencyMs = latencyTrim.getValue();
+        if (! loadingTrim)
+            saveTrim (latencyTrim.getValue(), false);   // a hand-set trim is remembered too
+    };
     addAndMakeVisible (latencyTrim);
+
+    calibrateButton.setTooltip ("Measure the overdub latency with a loopback cable or mic");
+    calibrateButton.onClick = [this] { showCalibration(); };
+    addAndMakeVisible (calibrateButton);
+    calibrationState.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.7f));
+    calibrationState.setFont (juce::FontOptions (13.0f));
+    addAndMakeVisible (calibrationState);
 
     rew.onClick        = [this] { engine.rewind(); };
     ff.onClick         = [this] { engine.fastForward(); };
@@ -1129,6 +1142,86 @@ void MainComponent::updateInputNames()
 
     for (auto* s : strips)
         s->setInputNames (names);
+
+    loadTrimForDevice();
+}
+
+// The trim is saved per interface, sample rate and buffer size, since the driver's own
+// latency figure (and how wrong it is) changes with each.
+juce::String MainComponent::latencyKeyPrefix() const
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    return device != nullptr ? "latency " + device->getName() + " @ " : juce::String();
+}
+
+juce::String MainComponent::latencyKey() const
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr)
+        return {};
+    return latencyKeyPrefix() + juce::String ((int) device->getCurrentSampleRate()) + " Hz / "
+         + juce::String (device->getCurrentBufferSizeSamples()) + " samples";
+}
+
+void MainComponent::saveTrim (double trimMs, bool measured)
+{
+    const auto key = latencyKey();
+    if (key.isEmpty() || settingsFile == nullptr)
+        return;
+    // value: trim;how;date   (how = measured | manual)
+    settingsFile->setValue (key, juce::String (trimMs, 2) + ";" + (measured ? "measured" : "manual") + ";"
+                                 + juce::Time::getCurrentTime().formatted ("%b %d"));
+    settingsFile->saveIfNeeded();
+    loadTrimForDevice();   // refresh the status text
+}
+
+void MainComponent::loadTrimForDevice()
+{
+    if (settingsFile == nullptr || ! isMainUi)
+        return;
+
+    const auto key = latencyKey();
+    auto value = key.isNotEmpty() ? settingsFile->getValue (key) : juce::String();
+    juce::String note;
+
+    if (value.isEmpty() && key.isNotEmpty())
+    {
+        // nothing for this exact setup: borrow a measurement made on the same interface
+        const auto& props = settingsFile->getAllProperties();
+        for (auto& k : props.getAllKeys())
+            if (k.startsWith (latencyKeyPrefix()) && props[k].fromFirstOccurrenceOf (";", false, false).startsWith ("measured"))
+            {
+                value = props[k];
+                note = "Measured at " + k.fromFirstOccurrenceOf (" @ ", false, false) + ". Recalibrate";
+                break;
+            }
+    }
+
+    const auto parts = juce::StringArray::fromTokens (value, ";", {});
+    const double trim = parts.isEmpty() ? 0.0 : parts[0].getDoubleValue();
+    if (note.isEmpty())
+        note = parts.isEmpty()                ? "Not calibrated"
+             : parts[1] == "measured"         ? "Calibrated " + parts[2]
+                                              : "Set by hand";
+
+    const juce::ScopedValueSetter<bool> svs (loadingTrim, true);
+    latencyTrim.setValue (trim, juce::sendNotificationSync);
+    engine.userLatencyMs = trim;
+    calibrationState.setText (note, juce::dontSendNotification);
+}
+
+void MainComponent::showCalibration()
+{
+    const auto inputKey = "calibrationInput " + latencyKeyPrefix();
+    const int preferred = settingsFile != nullptr ? settingsFile->getIntValue (inputKey, 0) : 0;
+
+    CalibrationDialog::launch (engine, deviceManager, preferred,
+                               [this, inputKey] (double trimMs, int inputUsed)
+    {
+        if (settingsFile != nullptr)
+            settingsFile->setValue (inputKey, inputUsed);
+        saveTrim (trimMs, true);
+    });
 }
 
 void MainComponent::showAudioSettings()
@@ -1461,6 +1554,10 @@ void MainComponent::resized()
     top.removeFromTop (4);
     latencyLabel.setBounds (top.removeFromLeft (200));
     latencyTrim.setBounds (top.removeFromLeft (260));
+    top.removeFromLeft (10);
+    calibrateButton.setBounds (top.removeFromLeft (110).reduced (0, 1));
+    top.removeFromLeft (10);
+    calibrationState.setBounds (top.removeFromLeft (260));
 
     r.removeFromTop (8);
     auto bottom = r.removeFromBottom (166);

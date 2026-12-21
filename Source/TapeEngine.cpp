@@ -254,6 +254,9 @@ float TapeEngine::readHermite (const float* d, double position) const noexcept
 
 void TapeEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
+    posHistory.assign ((size_t) historySize, pos);
+    incHistory.assign ((size_t) historySize, 0.0);
+    historyIndex = 0;
     audioRunning = true;
     deviceRate = device->getCurrentSampleRate();
     deviceLatencySamples = (double) (device->getInputLatencyInSamples() + device->getOutputLatencyInSamples());
@@ -270,6 +273,9 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     ++callbackCount;
     if (swapping.load())
         return;   // a tape is being loaded/saved: silence, don't touch the tape
+
+    if (calibrator.process (in, numIn, out, numOut, numSamples))
+        return;   // latency calibration is playing its clicks: the tape stays where it is
 
     const double devRate = deviceRate.load();
     const double devToTape = tapeRate / devRate;
@@ -290,6 +296,12 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     // Round-trip latency in device samples; the write head trails the playhead by this much
     // so overdubs line up with what the player heard.
     const double latency = deviceLatencySamples.load() + userLatencyMs.load() * 0.001 * devRate;
+    const int latencySamples = juce::jlimit (0, historySize - 2, (int) std::lround (latency));
+    if (posHistory.size() != (size_t) historySize)   // no device start yet (tests drive the callback directly)
+    {
+        posHistory.assign ((size_t) historySize, pos);
+        incHistory.assign ((size_t) historySize, 0.0);
+    }
 
     const float master = masterLevel.load();
     const bool softwareMonitoring = monitorInputs.load();
@@ -446,15 +458,17 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
             }
         }
 
-        // ---- record: resample the input into tape time at the current speed ----
-        if (anyRec && inc > 0.0)
+        // ---- record: write the input where the tape was one round trip ago ----
+        posHistory[(size_t) historyIndex] = pos;
+        incHistory[(size_t) historyIndex] = inc;
+        const auto then = (size_t) ((historyIndex - latencySamples) & (historySize - 1));
+        historyIndex = (historyIndex + 1) & (historySize - 1);
+        const double writePos = posHistory[then], writeInc = incHistory[then];
+
+        if (anyRec && writeInc > 0.0)
         {
             if (! writeHeadSynced)
             {
-                writePos = pos - latency * inc;
-                // Punching in just after a loop jump: the late-arriving audio belongs at the loop's end.
-                if (loopOn && pos >= loopStart && pos < loopEnd && writePos < loopStart)
-                    writePos += loopLen;
                 writeHeadSynced = true;
                 for (int t = 0; t < numTracks; ++t)
                     for (int c = 0; c < 2; ++c)
@@ -462,7 +476,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
             }
             else
             {
-                double wpNew = writePos + inc;
+                double base = writePos, wpNew = writePos + writeInc;
 
                 // Tape samples to write this step: k in (base, base + inc]. When the write head
                 // crosses the loop end it wraps to the loop start, so it splits into two spans.
@@ -470,17 +484,17 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
                 Span spans[2];
                 int numSpans = 0;
 
-                if (loopOn && m == Mode::playing && writePos < loopEnd && wpNew >= loopEnd)
+                if (loopOn && m == Mode::playing && base < loopEnd && wpNew >= loopEnd)
                 {
-                    spans[numSpans++] = { (int64_t) std::floor (writePos) + 1, (int64_t) loopEnd - 1, writePos };
-                    writePos -= loopLen;
+                    spans[numSpans++] = { (int64_t) std::floor (base) + 1, (int64_t) loopEnd - 1, base };
+                    base -= loopLen;
                     wpNew -= loopLen;
-                    spans[numSpans++] = { std::max ((int64_t) std::floor (writePos) + 1, (int64_t) loopStart),
-                                          (int64_t) std::floor (wpNew), writePos };
+                    spans[numSpans++] = { std::max ((int64_t) std::floor (base) + 1, (int64_t) loopStart),
+                                          (int64_t) std::floor (wpNew), base };
                 }
                 else
                 {
-                    spans[numSpans++] = { (int64_t) std::floor (writePos) + 1, (int64_t) std::floor (wpNew), writePos };
+                    spans[numSpans++] = { (int64_t) std::floor (base) + 1, (int64_t) std::floor (wpNew), base };
                 }
 
                 for (int t = 0; t < numTracks; ++t)
@@ -506,7 +520,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
                                 float* d = tape[(size_t) t][(size_t) c];
                                 for (auto k = k0; k <= k1; ++k)
                                 {
-                                    const auto frac = (float) (((double) k - spans[sp].base) / inc);
+                                    const auto frac = (float) (((double) k - spans[sp].base) / writeInc);
                                     const float v = tr.prevIn[c] + (x[t][c] - tr.prevIn[c]) * frac;
                                     d[k] = d[k] * oldGain + v * g;
                                 }
@@ -520,8 +534,6 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
                     tr.prevIn[0] = x[t][0];
                     tr.prevIn[1] = x[t][1];
                 }
-
-                writePos = wpNew;
             }
         }
         else

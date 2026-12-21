@@ -30,7 +30,8 @@ Engine tests: `cmake --build build --target EngineTests && ./build/EngineTests_a
 - A fractional playhead moves at the current speed, with Hermite interpolation. The motor has inertia, so starting and stopping wind up and down.
 - Pitch runs ±12.5%, with clickable semitone markers at −2 (−10.91%), −1 (−5.61%), +1 (+5.95%) and +2 (+12.25%).
 - Recording at varispeed resamples the input into tape time, so recording slow and playing at 0% sounds higher, like real tape.
-- The overdub write head trails the playhead by the device's reported round-trip latency plus the trim slider.
+- Overdub latency: input is written where the tape was one round trip ago (the device's reported latency plus the trim), so overdubs line up with what you heard, including when recording starts from a stop.
+- Calibrate... (next to the trim) measures the real round trip through a loopback cable or a mic in front of a speaker and sets the trim. The dialog walks through hookup, input choice and level, then plays 8 noise clicks and finds them by cross-correlation. The trim is saved per interface, sample rate and buffer size. A setup that hasn't been measured borrows a measurement from the same interface and says so.
 - Input monitoring: armed tracks don't send their input to the output by default, because your interface's direct monitoring already plays it. Their meters still show input level. Turn on "Monitor inputs through Tracker" (bottom of the rack) if your interface has no direct monitoring.
 - MASTER strip: master fader and a stereo output meter with a clip light (click the light to reset it).
 - TAPE timeline (TRANSPORT panel): the whole tape, with recorded sections in green (brighter where more tracks have audio), the loop (red) and the playhead. Click or drag to move the tape there (ignored while recording). The scale is always the full 15-minute tape.

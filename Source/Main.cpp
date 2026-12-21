@@ -1,6 +1,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "MainComponent.h"
 #include "PortaLookAndFeel.h"
+#include "CalibrationDialog.h"
 
 class TrackerApplication : public juce::JUCEApplication
 {
@@ -19,6 +20,28 @@ public:
             migrateFromFourTrack();
 
         // Dev aid: `Tracker --snapshot out.png` renders the main window to a PNG and quits.
+        // Dev aid: `Tracker --snapshot-calibrate out.png <step 1-3> [result]` renders the calibration dialog.
+        if (getCommandLineParameterArray().contains ("--snapshot-calibrate"))
+        {
+            auto args = getCommandLineParameterArray();
+            const int at = args.indexOf ("--snapshot-calibrate");
+            auto out = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
+            const int step = args[at + 2].getIntValue();
+            const bool withResult = args.contains ("result");
+            juce::Timer::callAfterDelay (300, [out, step, withResult]
+            {
+                TapeEngine engine;
+                CalibrationDialog dialog (engine, nullptr, 0, nullptr);
+                dialog.showStepForSnapshot (step, withResult);
+                auto image = dialog.createComponentSnapshot (dialog.getLocalBounds(), true, 2.0f);
+                out.deleteFile();
+                juce::FileOutputStream stream (out);
+                juce::PNGImageFormat().writeImageToStream (image, stream);
+                quit();
+            });
+            return;
+        }
+
         if (isSnapshotRun())
         {
             auto args = getCommandLineParameterArray();

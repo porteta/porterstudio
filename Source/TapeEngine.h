@@ -9,6 +9,8 @@
 // independent of the audio device's rate. A fractional playhead moves across it
 // at `speed`, which is what gives varispeed, audible shuttle, and motor
 // spin-up/spin-down.
+#include "LatencyCalibrator.h"
+
 class TapeEngine : public juce::AudioIODeviceCallback
 {
 public:
@@ -63,6 +65,10 @@ public:
     bool setTrackStereo (int index, bool shouldBeStereo);
 
     double getReportedLatencyMs() const  { return 1000.0 * deviceLatencySamples.load() / deviceRate.load(); }
+    double getDeviceRate() const         { return deviceRate.load(); }
+
+    // Measures the real round trip through a loopback; owns the audio while it runs.
+    LatencyCalibrator calibrator;
     std::atomic<double> userLatencyMs { 0.0 };
 
     // Pass armed tracks' inputs to the output. Off by default: most interfaces monitor the
@@ -142,7 +148,13 @@ private:
     std::atomic<uint32_t> callbackCount { 0 };
 
     // audio thread only
-    double pos = 0.0, writePos = 0.0, curSpeed = 0.0;
+    double pos = 0.0, curSpeed = 0.0;
+
+    // Where the tape was, and how far it moved, for each recent device sample. Input arriving now
+    // was played by the musician one round trip ago, so it's written at the position from then.
+    static constexpr int historySize = 1 << 18;   // > 1.3 s even at 192 kHz
+    std::vector<double> posHistory, incHistory;
+    int historyIndex = 0;
     float tapeOut = 0.0f;   // playback gain following the motor: 0 when the tape isn't moving
     double xfadePos = 0.0;            // old read position, faded out after a loop jump
     int xfadeLeft = 0, xfadeLen = 1;
