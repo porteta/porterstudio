@@ -306,6 +306,31 @@ int main()
         ok &= check ("locateTo moves playhead (s)", e.getAbsoluteSeconds(), 5.0, 0.05);
     }
 
+    {
+        // A stopped tape is silent: no frozen sample (DC) left on the output.
+        TapeEngine e;
+        e.track (0).armed = true;
+        e.toggleRecord();
+        e.play();               runDC (e, 1.0, 0.5f);
+        e.stop();
+        e.track (0).armed = false;
+        runDC (e, 0.5, 0.0f);
+        e.locateTo (0.5 * fs);   // park the stopped head in the middle of the recording
+        std::vector<float> out;
+        runDC (e, 1.0, 0.0f, &out);
+        float tailPeak = 0.0f;
+        for (size_t i = out.size() / 2; i < out.size(); ++i) tailPeak = std::max (tailPeak, std::abs (out[i]));
+        ok &= check ("stopped tape output is silent", tailPeak, 0.0, 1e-6);
+
+        e.locateTo (0.0);
+        e.play();
+        out.clear();
+        runDC (e, 0.6, 0.0f, &out);   // back over the recorded stretch
+        float playPeak = 0.0f;
+        for (auto v : out) playPeak = std::max (playPeak, std::abs (v));
+        ok &= check ("playback still audible after stop", playPeak > 0.05f ? 1 : 0, 1, 0);
+    }
+
     std::printf (ok ? "\nAll engine checks passed.\n" : "\nSOME CHECKS FAILED.\n");
     return ok ? 0 : 1;
 }

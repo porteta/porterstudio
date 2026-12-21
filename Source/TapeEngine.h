@@ -143,6 +143,7 @@ private:
 
     // audio thread only
     double pos = 0.0, writePos = 0.0, curSpeed = 0.0;
+    float tapeOut = 0.0f;   // playback gain following the motor: 0 when the tape isn't moving
     double xfadePos = 0.0;            // old read position, faded out after a loop jump
     int xfadeLeft = 0, xfadeLen = 1;
     bool writeHeadSynced = false;

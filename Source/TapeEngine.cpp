@@ -299,6 +299,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     const auto lastPos = (double) (tapeLength - 4);
 
     const int xfadeSamples = juce::jmax (1, (int) (0.005 * devRate));   // 5 ms crossfade on jumps
+    const float tapeOutCoef = (float) (1.0 - std::exp (-1.0 / (0.005 * devRate)));
 
     // Crossfade from the old position so jumps while the tape is moving don't click.
     auto jumpTo = [&] (double target)
@@ -395,7 +396,11 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
             curSpeed = 0.0;
 
         const double inc = curSpeed * devToTape;
-        const float shuttleGain = std::abs (curSpeed) > 1.5 ? 0.25f : 1.0f;
+        // A stopped tape is silent, like a real one: playback fades out as the motor winds down
+        // instead of holding the sample under the head (a DC offset that thumps on any glitch).
+        const float tapeOutTarget = (float) std::min (1.0, std::abs (curSpeed) / 0.1);
+        tapeOut += (tapeOutTarget - tapeOut) * tapeOutCoef;
+        const float shuttleGain = (std::abs (curSpeed) > 1.5 ? 0.25f : 1.0f) * tapeOut;
 
         float x[numTracks][2];
         float busL = 0.0f, busR = 0.0f;
