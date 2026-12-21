@@ -14,6 +14,7 @@ target_sources(PorterStudio PRIVATE
     Source/Main.cpp
     Source/TapeEngine.cpp
     Source/LatencyCalibrator.cpp
+    Source/TapeOverview.cpp
     Source/CalibrationDialog.cpp
     Source/MainComponent.cpp
     Source/TapeLibrary.cpp
@@ -37,7 +38,7 @@ target_link_libraries(PorterStudio
 
 # Headless engine tests: cmake --build build --target EngineTests && ./build/EngineTests
 juce_add_console_app(EngineTests PRODUCT_NAME "EngineTests")
-target_sources(EngineTests PRIVATE Tests/EngineTests.cpp Source/TapeEngine.cpp Source/LatencyCalibrator.cpp Source/TapeLibrary.cpp)
+target_sources(EngineTests PRIVATE Tests/EngineTests.cpp Source/TapeEngine.cpp Source/LatencyCalibrator.cpp Source/TapeLibrary.cpp Source/TapeOverview.cpp)
 target_compile_features(EngineTests PRIVATE cxx_std_20)
 target_compile_definitions(EngineTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_link_libraries(EngineTests PRIVATE juce::juce_audio_devices juce::juce_audio_formats

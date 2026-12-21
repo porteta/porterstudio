@@ -81,6 +81,8 @@ public:
     static constexpr double minLoopSeconds = 0.05;
     void setLoopInHere();
     void setLoopOutHere();
+    void setLoopIn (int64_t sample);    // tape samples; swaps with OUT if it passes it
+    void setLoopOut (int64_t sample);
     void setLoopPoints (int64_t newIn, int64_t newOut);   // tape samples; ordered + clamped
     void setLoopEnabled (bool shouldLoop)   { loopEnabled = shouldLoop; }
     void locateTo (double tapeSample);                     // move the playhead (ignored while recording)

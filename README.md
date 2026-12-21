@@ -19,7 +19,7 @@ Engine tests: `cmake --build build --target EngineTests && ./build/EngineTests_a
 | 1–8 | arm track |
 | [ / ] | rewind / fast-forward |
 | Z or Home | return to zero |
-| I / O | set loop in / out at the current position |
+| I / O | set loop in / out at the current position (snaps to a hit while playing; add Option to skip) |
 | L | loop on/off |
 | S | sound-on-sound on/off |
 | Cmd+S | save the tape now |
@@ -35,7 +35,8 @@ Engine tests: `cmake --build build --target EngineTests && ./build/EngineTests_a
 - Input monitoring: armed tracks don't send their input to the output by default, because your interface's direct monitoring already plays it. Their meters still show input level. Turn on "Monitor inputs through PorterStudio" (bottom of the rack) if your interface has no direct monitoring.
 - MASTER strip: master fader and a stereo output meter with a clip light (click the light to reset it).
 - TAPE timeline (TRANSPORT panel): the whole tape, with recorded sections in green (brighter where more tracks have audio), the loop (red) and the playhead. Click or drag to move the tape there (ignored while recording). The scale is always the full 15-minute tape.
-- Loop bar (LOOP panel): drag the amber IN/OUT handles to resize the loop, drag inside it to move it, or drag elsewhere to draw a new loop (this turns LOOP on). Click to move the tape. Hold Shift for fine moves. Changes apply live; if the playhead ends up outside the loop, it jumps to the loop start.
+- Loop bar (LOOP panel): shows the waveform of all tracks mixed, around the loop, with cream ticks on the hits (drum hits, picked or strummed notes). Drag the amber IN/OUT handles to resize the loop, drag inside it to move it, or drag elsewhere to draw a new loop (this turns LOOP on). Click to move the tape. Hold Shift for fine moves. Changes apply live; if the playhead ends up outside the loop, it jumps to the loop start.
+- SNAP TO HITS (LOOP panel, on by default): dragged handles snap to a hit within 8 pixels, and a LOOP IN / OUT press (button or I / O) while playing moves back to the hit you most likely meant (within 200 ms before the press). Hold Option to place a point freely; Shift (fine moves) never snaps. Snap points sit 4 ms ahead of each attack, so the loop's 5 ms fade-in finishes before the hit and doesn't soften it. Hits are found in the background whenever the tape's audio changes (not during a take). The detector uses the rise in level for detection and linear prediction for placement. Drums land within a fraction of a millisecond; very soft, low attacks (a slow, bassy pluck) can land up to a millisecond into the note.
 - Loop: LOOP IN and LOOP OUT mark a section, and LOOP repeats it while playing, with a 5 ms crossfade at the jump. With S-O-S (sound-on-sound) on, recording adds to the tape instead of replacing it, so each pass stacks a layer. Armed tracks then hear tape plus input. KEEP sets how much of the old tape survives each pass (100% stacks layers, lower fades them out). The write head wraps at the same loop points, so layers stay in sync.
 - Export Stems writes a 24-bit WAV for each recorded track (stereo tracks as stereo files), all the same length, optionally at the current pitch, for dragging into a DAW.
 

@@ -1,6 +1,7 @@
 // Headless checks for the tape engine: drives the audio callback directly.
 #include "../Source/TapeEngine.h"
 #include "../Source/TapeLibrary.h"
+#include "../Source/TapeOverview.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -444,6 +445,130 @@ int main()
         const double delay = 1700.0;
         ok &= check ("overdub without trim is late (samples)", overdubOffset (delay, 0.0), delay, 15.0);
         ok &= check ("overdub with measured trim (samples)", overdubOffset (delay, delay / fs * 1000.0), 0.0, 1.0);
+    }
+
+
+    // ---- Hit detection for loop points ----
+    {
+        const auto len = (int64_t) (8.0 * fs);
+        juce::Random rng (7);
+
+        // Checks every true onset has one hit within [minAhead, maxAhead] ms ahead of it (loop
+        // points sit about 4 ms before the attack) and that nothing else was found.
+        auto checkHits = [&] (const char* name, const std::vector<float>& audio, const std::vector<double>& onsets,
+                              double minAhead, double maxAhead)
+        {
+            auto ov = TapeOverview::build ({ { audio.data(), nullptr, (int64_t) audio.size() } }, fs);
+            int matched = 0;
+            double worst = 0.0, latest = 1.0e9;
+            for (double t : onsets)
+                if (auto* h = ov->nearestHit (t * fs, t * fs - 0.02 * fs, t * fs + 0.02 * fs))
+                {
+                    const double aheadMs = (t * fs - (double) h->sample) / fs * 1000.0;
+                    worst = std::max (worst, aheadMs);
+                    latest = std::min (latest, aheadMs);
+                    if (aheadMs >= minAhead && aheadMs <= maxAhead)
+                        ++matched;
+                    else
+                        std::printf ("    %s: hit at %.4f s is %.2f ms ahead of %.4f s\n", name, h->sample / fs, aheadMs, t);
+                }
+            bool ok = check ((std::string (name) + ": onsets found").c_str(), matched, (double) onsets.size(), 0.0);
+            ok &= check ((std::string (name) + ": no extra hits").c_str(), (double) ov->hits.size(), (double) onsets.size(), 0.0);
+            std::printf ("    (placed %.2f to %.2f ms ahead of the attacks)\n", latest, worst);
+            return ok;
+        };
+
+        // drums: noise hits and 60 Hz kicks at 120 BPM over a sustained pad and a bass line
+        {
+            std::vector<float> a ((size_t) len, 0.0f);
+            std::vector<double> onsets;
+            for (int i = 0; i < (int) a.size(); ++i)
+                a[(size_t) i] = 0.15f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / fs)
+                              + 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 55.0 * i / fs)
+                              + 0.0005f * (rng.nextFloat() * 2.0f - 1.0f);
+            for (int b = 0; b < 14; ++b)
+            {
+                const double t = 0.5 + b * 0.5 + (b % 3) * 0.0011;   // a bit of human timing
+                onsets.push_back (t);
+                const auto s0 = (int64_t) std::llround (t * fs);
+                for (int i = 0; i < (int) (0.3 * fs); ++i)
+                {
+                    const double env = std::exp (-i / (0.04 * fs)) * std::min (1.0, i / (0.0005 * fs));
+                    float v = (float) env * 0.5f * (rng.nextFloat() * 2.0f - 1.0f);
+                    if (b % 2 == 0)   // kick under the snare-ish noise on every other beat
+                        v += (float) (std::exp (-i / (0.12 * fs)) * 0.6 * std::sin (juce::MathConstants<double>::twoPi * 60.0 * i / fs));
+                    a[(size_t) (s0 + i)] += v;
+                }
+            }
+            ok &= checkHits ("hits: drums over pad and bass", a, onsets, 3.5, 4.5);
+        }
+
+        // plucked notes: harmonic tones with a 3 ms attack ringing into each other
+        {
+            std::vector<float> a ((size_t) len, 0.0f);
+            std::vector<double> onsets;
+            const double notes[] = { 196.0, 246.9, 293.7, 392.0, 329.6, 220.0, 261.6, 174.6, 196.0 };
+            for (int k = 0; k < 9; ++k)
+            {
+                const double t = 0.4 + k * 0.73;
+                onsets.push_back (t);
+                const auto s0 = (int64_t) std::llround (t * fs);
+                for (int i = 0; s0 + i < len; ++i)
+                {
+                    const double env = std::min (1.0, i / (0.003 * fs)) * std::exp (-i / (0.6 * fs));
+                    double v = 0.0;
+                    for (int hm = 1; hm <= 5; ++hm)
+                        v += std::sin (juce::MathConstants<double>::twoPi * notes[k] * hm * i / fs) / hm;
+                    a[(size_t) (s0 + i)] += (float) (0.15 * env * v);
+                }
+            }
+            ok &= checkHits ("hits: plucked notes", a, onsets, -1.0, 6.0);   // soft, low 3 ms attacks are the hardest case
+        }
+
+        // nothing to find: silence, and a sustained note with tremolo
+        {
+            std::vector<float> silent ((size_t) len, 0.0f);
+            ok &= check ("hits: silence has none",
+                         (double) TapeOverview::build ({ { silent.data(), nullptr, len } }, fs)->hits.size(), 0.0, 0.0);
+
+            std::vector<float> a ((size_t) len);
+            for (int i = 0; i < (int) a.size(); ++i)
+                a[(size_t) i] = (float) ((0.6 + 0.4 * std::sin (juce::MathConstants<double>::twoPi * 5.0 * i / fs))
+                                         * 0.3 * std::sin (juce::MathConstants<double>::twoPi * 330.0 * i / fs));
+            // fade in over 0.5 s so the start of the tape isn't a hit either
+            for (int i = 0; i < (int) (0.5 * fs); ++i)
+                a[(size_t) i] *= (float) i / (float) (0.5 * fs);
+            ok &= check ("hits: tremolo note has none",
+                         (double) TapeOverview::build ({ { a.data(), nullptr, len } }, fs)->hits.size(), 0.0, 0.0);
+        }
+
+        // how long a busy tape takes to analyse (runs in the background, but shouldn't lag)
+        {
+            const auto big = (int64_t) (300.0 * fs);
+            std::vector<float> noise ((size_t) big);
+            for (auto& v : noise)
+                v = 0.1f * (rng.nextFloat() * 2.0f - 1.0f);
+            for (int64_t i = 0; i < big; i += (int64_t) (0.25 * fs))   // a hit every quarter second
+                for (int k = 0; k < 2000 && i + k < big; ++k)
+                    noise[(size_t) (i + k)] += 0.6f * (float) std::exp (-k / 300.0) * (rng.nextFloat() * 2.0f - 1.0f);
+            std::vector<TapeOverview::Source> eight (8, { noise.data(), nullptr, big });
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            auto ov = TapeOverview::build (eight, fs);
+            std::printf ("    (8 tracks x 5 min analysed in %.0f ms, %zu hits)\n",
+                         juce::Time::getMillisecondCounterHiRes() - t0, ov->hits.size());
+            ok &= check ("hits: busy tape finds the quarter notes", (double) ov->hits.size(), 1200.0, 2.0);
+        }
+
+        // a stereo track counts as (L+R)/2 and is mixed with the mono ones
+        {
+            std::vector<float> l ((size_t) len, 0.0f), r ((size_t) len, 0.0f), m ((size_t) len, 0.0f);
+            l[(size_t) (2 * fs)] = 0.8f;  r[(size_t) (2 * fs)] = 0.8f;
+            m[(size_t) (5 * fs)] = 0.8f;
+            auto ov = TapeOverview::build ({ { l.data(), r.data(), len }, { m.data(), nullptr, len } }, fs);
+            ok &= check ("hits: stereo + mono tracks", (double) ov->hits.size(), 2.0, 0.0);
+            ok &= check ("overview: peak of the stereo click", ov->peakBetween (1.99 * fs, 2.01 * fs), 0.8, 1.0e-6);
+            ok &= check ("overview: nearest hit stays in range", ov->nearestHit (3.5 * fs, 3.0 * fs, 4.0 * fs) == nullptr ? 1.0 : 0.0, 1.0, 0.0);
+        }
     }
 
     std::printf (ok ? "\nAll engine checks passed.\n" : "\nSOME CHECKS FAILED.\n");

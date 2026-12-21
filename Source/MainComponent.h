@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "TapeEngine.h"
 #include "TapeRack.h"
+#include "TapeOverview.h"
 #include <cmath>
 
 class LevelMeter : public juce::Component
@@ -85,14 +86,16 @@ private:
     bool clipLit = false;
 };
 
-// The LOOP panel's bar: shows the loop with some tape either side. Drag the IN/OUT handles to
-// resize, drag inside the loop to move it, drag outside to draw a new one, click to locate.
-// Shift = fine adjustment.
+// The LOOP panel's bar: the tape's waveform around the loop, with ticks on the hits (drum hits,
+// picked notes) found in it. Drag the IN/OUT handles to resize, drag inside the loop to move it,
+// drag outside to draw a new one, click to locate. Handles snap to hits unless snapping is off or
+// Option is held; Shift = fine adjustment (no snapping).
 class LoopIndicator : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit LoopIndicator (TapeEngine&);
+    LoopIndicator (TapeEngine&, TapeAnalyser&);
     void refresh();
+    void setSnapToHits (bool shouldSnap)   { snapToHits = shouldSnap; }
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
@@ -109,8 +112,18 @@ private:
     Drag hitTest (float x) const;
     void updateView();
     void pullFromEngine();
+    const std::vector<float>& columnPeaks (int count);   // waveform peak per drawn column
 
     TapeEngine& engine;
+    TapeAnalyser& analyser;
+    std::shared_ptr<const TapeOverview> overview;
+    uint32_t overviewVersion = 0;
+    bool snapToHits = true, snapped = false;
+
+    std::vector<float> columns;
+    double columnsStart = -1.0, columnsEnd = -1.0;
+    const TapeOverview* columnsFrom = nullptr;
+
     double position = 0.0;
     int64_t in = -1, out = -1;
     bool enabled = false, valid = false, recording = false, sos = false;
@@ -169,7 +182,7 @@ public:
     void resized() override;
     void parentHierarchyChanged() override;
     bool keyPressed (const juce::KeyPress&) override;
-    void refreshDisplays() { timerCallback(); }   // for snapshots, where the timer never runs
+    void refreshDisplays() { analyser.analyseNow(); timerCallback(); }   // for snapshots, where the timer never runs
 
 private:
     void timerCallback() override;
@@ -183,6 +196,7 @@ private:
     void saveTrim (double trimMs, bool measured);
     bool loadingTrim = false;
     void exportStems();
+    void setLoopPointHere (bool isIn, bool freely);   // LOOP IN / OUT, snapped to a hit while playing
 
     // tapes
     void openInitialTape();
@@ -209,7 +223,8 @@ private:
 
     juce::OwnedArray<ChannelStrip> strips;
     MasterStrip master { engine };
-    LoopIndicator loopIndicator { engine };
+    TapeAnalyser analyser { engine };
+    LoopIndicator loopIndicator { engine, analyser };
     TapeTimeline timeline { engine };
     juce::Rectangle<int> transportPanel, loopPanel, topBand, bottomBand;
 
@@ -227,6 +242,7 @@ private:
     juce::Label keepLabel { {}, "KEEP" };
     juce::ToggleButton exportVarispeed { "Export at current pitch" };
     juce::ToggleButton monitorInputs { "Monitor inputs through PorterStudio" };
+    juce::ToggleButton snapToHits { "SNAP TO HITS" };
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TooltipWindow tooltips { this, 600 };

@@ -75,9 +75,12 @@ void TapeEngine::returnToZero()
 }
 
 //==============================================================================
-void TapeEngine::setLoopInHere()
+void TapeEngine::setLoopInHere()  { setLoopIn ((int64_t) std::llround (publishedPos.load())); }
+void TapeEngine::setLoopOutHere() { setLoopOut ((int64_t) std::llround (publishedPos.load())); }
+
+void TapeEngine::setLoopIn (int64_t sample)
 {
-    loopIn = (int64_t) std::llround (publishedPos.load());
+    loopIn = juce::jlimit<int64_t> (0, tapeLength - 4, sample);
     if (loopOut >= 0 && loopIn > loopOut)
     {
         auto o = loopOut.load();
@@ -86,9 +89,9 @@ void TapeEngine::setLoopInHere()
     }
 }
 
-void TapeEngine::setLoopOutHere()
+void TapeEngine::setLoopOut (int64_t sample)
 {
-    loopOut = (int64_t) std::llround (publishedPos.load());
+    loopOut = juce::jlimit<int64_t> (0, tapeLength - 4, sample);
     if (loopIn >= 0 && loopIn > loopOut)
     {
         auto o = loopOut.load();

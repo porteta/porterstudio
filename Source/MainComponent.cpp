@@ -232,11 +232,31 @@ void MasterStrip::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-LoopIndicator::LoopIndicator (TapeEngine& e) : engine (e)
+LoopIndicator::LoopIndicator (TapeEngine& e, TapeAnalyser& a) : engine (e), analyser (a)
 {
     setTooltip ("Drag the IN / OUT handles to resize the loop, drag inside it to move it, "
-                "drag elsewhere to draw a new loop, click to move the tape there. Hold Shift for fine moves.");
+                "drag elsewhere to draw a new loop, click to move the tape there. Ticks mark the hits; "
+                "with SNAP TO HITS on, handles snap to them. Hold Option to place freely, Shift for fine moves.");
     updateView();
+}
+
+const std::vector<float>& LoopIndicator::columnPeaks (int count)
+{
+    if (overview.get() != columnsFrom || (int) columns.size() != count
+        || columnsStart != viewStart || columnsEnd != viewEnd)   // NOLINT: exact compare is the point
+    {
+        columnsFrom = overview.get();
+        columnsStart = viewStart;
+        columnsEnd = viewEnd;
+        columns.assign ((size_t) count, 0.0f);
+        if (overview != nullptr)
+        {
+            const double perColumn = (viewEnd - viewStart) / count;
+            for (int i = 0; i < count; ++i)
+                columns[(size_t) i] = overview->peakBetween (viewStart + i * perColumn, viewStart + (i + 1) * perColumn);
+        }
+    }
+    return columns;
 }
 
 void LoopIndicator::pullFromEngine()
@@ -253,6 +273,13 @@ void LoopIndicator::pullFromEngine()
 
 void LoopIndicator::refresh()
 {
+    if (const auto v = analyser.getVersion(); v != overviewVersion)
+    {
+        overviewVersion = v;
+        overview = analyser.get();
+        repaint();
+    }
+
     const auto oldIn = in, oldOut = out;
     const bool oldValid = valid;
     const auto oldPos = position;
@@ -297,7 +324,7 @@ void LoopIndicator::updateView()
 
 juce::Rectangle<float> LoopIndicator::barArea() const
 {
-    return getLocalBounds().toFloat().reduced (10.0f, 5.0f).removeFromTop (16.0f);
+    return getLocalBounds().toFloat().reduced (10.0f, 7.0f).withTrimmedBottom (17.0f);
 }
 
 double LoopIndicator::xToSample (float x) const
@@ -369,25 +396,49 @@ void LoopIndicator::mouseDrag (const juce::MouseEvent& e)
     const auto minLen = (int64_t) (TapeEngine::minLoopSeconds * TapeEngine::tapeRate);
     const auto lastSample = engine.getTapeLength() - 4;
 
+    // pull a point onto a hit within 8 pixels of it
+    const bool snapping = snapToHits && overview != nullptr && ! e.mods.isAltDown() && ! e.mods.isShiftDown();
+    const double radius = 8.0 * samplesPerPixel;
+    snapped = false;
+    auto snap = [&] (int64_t sample) -> int64_t
+    {
+        if (snapping)
+            if (auto* hit = overview->nearestHit ((double) sample, (double) sample - radius, (double) sample + radius))
+            {
+                snapped = true;
+                return hit->sample;
+            }
+        return sample;
+    };
+
     switch (drag)
     {
         case Drag::in:
-            engine.setLoopPoints (std::min (dragStartIn + delta, dragStartOut - minLen), dragStartOut);
+            engine.setLoopPoints (std::min (snap (dragStartIn + delta), dragStartOut - minLen), dragStartOut);
             break;
         case Drag::out:
-            engine.setLoopPoints (dragStartIn, std::max (dragStartOut + delta, dragStartIn + minLen));
+            engine.setLoopPoints (dragStartIn, std::max (snap (dragStartOut + delta), dragStartIn + minLen));
             break;
         case Drag::move:
         {
+            // keep the length; whichever end is near a hit pulls the loop onto it
             const auto len = dragStartOut - dragStartIn;
-            const auto newIn = juce::jlimit<int64_t> (0, lastSample - len, dragStartIn + delta);
+            auto newIn = dragStartIn + delta;
+            if (const auto s = snap (newIn); snapped)
+                newIn = s;
+            else if (const auto o = snap (newIn + len); snapped)
+                newIn = o - len;
+            newIn = juce::jlimit<int64_t> (0, lastSample - len, newIn);
             engine.setLoopPoints (newIn, newIn + len);
             break;
         }
         case Drag::create:
         {
-            const auto a = (int64_t) std::llround (dragStartSample);
-            engine.setLoopPoints (a, a + delta);
+            const auto a = snap ((int64_t) std::llround (dragStartSample));
+            const bool startSnapped = snapped;
+            const auto b = snap ((int64_t) std::llround (dragStartSample) + delta);
+            snapped = snapped || startSnapped;
+            engine.setLoopPoints (a, b);
             engine.setLoopEnabled (true);   // drawing a loop means you want to loop it
             break;
         }
@@ -405,6 +456,7 @@ void LoopIndicator::mouseUp (const juce::MouseEvent& e)
         engine.locateTo (xToSample ((float) e.x));   // a click moves the tape there
 
     drag = Drag::none;
+    snapped = false;
     pullFromEngine();
     updateView();
     repaint();
@@ -423,18 +475,43 @@ void LoopIndicator::paint (juce::Graphics& g)
     const double loopLen = (double) (out - in);
     const bool playheadInLoop = valid && position >= (double) in && position < (double) out;
 
-    // segmented tape: lit inside the loop up to the playhead, faint outside the loop
-    const int segments = std::max (20, (int) (bar.getWidth() / 6.0f));
+    // The tape as a segmented waveform (peak level, scaled to the loudest point on the tape): lit inside the loop up to
+    // the playhead, dimmer ahead of it, faint outside the loop. Blank tape shows as a thin line.
+    const int segments = std::max (20, (int) (bar.getWidth() / 3.0f));
     const float segW = bar.getWidth() / (float) segments;
+    const auto& peaks = columnPeaks (segments);
     for (int s = 0; s < segments; ++s)
     {
         const double centre = xToSample (bar.getX() + ((float) s + 0.5f) * segW);
         const bool inLoop = valid && centre >= (double) in && centre < (double) out;
-        juce::Colour c = Porta::vfdDim.withAlpha (inLoop ? 1.0f : 0.45f);
+        const float x = bar.getX() + (float) s * segW;
+
+        g.setColour (Porta::vfdDim.withAlpha (inLoop ? 0.8f : 0.35f));
+        g.fillRect (x, bar.getY(), segW - 1.0f, bar.getHeight());
+
+        const float peak = peaks[(size_t) s];
+        const float level = overview != nullptr && overview->loudest > 0.0f ? juce::jmin (1.0f, peak / overview->loudest) : 0.0f;
+        const float h = std::max (2.0f, level * bar.getHeight());
+        juce::Colour c = inLoop ? Porta::vfdRed.withAlpha (0.5f * glow) : Porta::vfdRed.withAlpha (0.28f);
         if (inLoop && playheadInLoop && centre <= position)
             c = Porta::vfdRed.withAlpha (glow);
         g.setColour (c);
-        g.fillRect (bar.getX() + (float) s * segW, bar.getY(), segW - 1.0f, bar.getHeight());
+        g.fillRect (x, bar.getCentreY() - h * 0.5f, segW - 1.0f, h);
+    }
+
+    // hits: cream ticks along the bottom edge, when there's room to tell them apart
+    if (overview != nullptr)
+    {
+        auto first = std::lower_bound (overview->hits.begin(), overview->hits.end(), viewStart,
+                                       [] (const TapeOverview::Hit& h, double v) { return (double) h.sample < v; });
+        auto last = std::lower_bound (first, overview->hits.end(), viewEnd,
+                                      [] (const TapeOverview::Hit& h, double v) { return (double) h.sample < v; });
+        if (std::distance (first, last) <= (long) (bar.getWidth() / 5.0f))
+        {
+            g.setColour (Porta::text.withAlpha (0.6f));
+            for (auto it = first; it != last; ++it)
+                g.fillRect (sampleToX ((double) it->sample) - 0.5f, bar.getBottom() - 6.0f, 1.0f, 9.0f);
+        }
     }
 
     // IN / OUT handles: amber brackets, brighter when hovered or dragged
@@ -444,7 +521,8 @@ void LoopIndicator::paint (juce::Graphics& g)
         {
             const float x = sampleToX (sample);
             const bool hot = hover == which || drag == which || drag == Drag::move || drag == Drag::create;
-            g.setColour (hot ? Porta::knobOrange.brighter (0.3f) : Porta::knobOrange.withAlpha (0.85f));
+            g.setColour (hot && snapped ? Porta::text
+                         : hot ? Porta::knobOrange.brighter (0.3f) : Porta::knobOrange.withAlpha (0.85f));
             g.fillRect (x - 1.5f, bar.getY() - 3.0f, 3.0f, bar.getHeight() + 6.0f);
             const float dir = which == Drag::in ? 1.0f : -1.0f;   // flags point into the loop
             juce::Path flag;
@@ -472,8 +550,7 @@ void LoopIndicator::paint (juce::Graphics& g)
     }
 
     // text row: in / status / out
-    auto text = getLocalBounds().toFloat().reduced (10.0f, 5.0f);
-    text.removeFromTop (19.0f);
+    auto text = getLocalBounds().toFloat().reduced (10.0f, 3.0f).removeFromBottom (15.0f);
     g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::bold));
     g.setColour (Porta::vfdRed.withAlpha (enabled ? 0.95f : 0.6f));
 
@@ -488,7 +565,7 @@ void LoopIndicator::paint (juce::Graphics& g)
     g.drawText (formatCounter (engine.getLoopOutCounterSeconds()) + " OUT", text, juce::Justification::centredRight);
 
     const auto lenText = juce::String (loopLen / TapeEngine::tapeRate, 2) + " s";
-    juce::String state = drag != Drag::none && dragMoved ? "LENGTH " + lenText
+    juce::String state = drag != Drag::none && dragMoved ? "LENGTH " + lenText + (snapped ? "  SNAP" : "")
                        : ! enabled ? "LOOP OFF  " + lenText
                        : recording ? (sos ? "LAYER " + juce::String (passes + 1) : "REPLACING")
                        : (position < (double) in ? "BEFORE LOOP" : (position >= (double) out ? "AFTER LOOP" : "LOOPING  " + lenText));
@@ -1019,14 +1096,29 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     settings.onClick   = [this] { showAudioSettings(); };
     exportButton.onClick = [this] { exportStems(); };
 
-    loopInButton.onClick  = [this] { engine.setLoopInHere(); };
-    loopOutButton.onClick = [this] { engine.setLoopOutHere(); };
+    loopInButton.onClick  = [this] { setLoopPointHere (true,  juce::ModifierKeys::getCurrentModifiers().isAltDown()); };
+    loopOutButton.onClick = [this] { setLoopPointHere (false, juce::ModifierKeys::getCurrentModifiers().isAltDown()); };
     loopButton.onClick    = [this] { engine.setLoopEnabled (! engine.isLoopEnabled()); };
     sosButton.onClick     = [this] { engine.soundOnSound = ! engine.soundOnSound.load(); };
     Porta::setLed (loopButton, Porta::ledAmber);
     Porta::setLed (sosButton, Porta::ledRed);
-    loopInButton.setTooltip ("Set the loop start at the current tape position (I)");
-    loopOutButton.setTooltip ("Set the loop end at the current tape position (O)");
+    loopInButton.setTooltip ("Set the loop start at the current tape position (I). With SNAP TO HITS on, "
+                             "a press while playing lands on the hit you meant. Option-click to skip that.");
+    loopOutButton.setTooltip ("Set the loop end at the current tape position (O). With SNAP TO HITS on, "
+                              "a press while playing lands on the hit you meant. Option-click to skip that.");
+
+    snapToHits.setToggleState (settingsFile->getBoolValue ("snapToHits", true), juce::dontSendNotification);
+    loopIndicator.setSnapToHits (snapToHits.getToggleState());
+    snapToHits.setTooltip ("Loop points snap to hits (drum hits, picked notes) in what's recorded: "
+                           "when you drag the handles, and when you press LOOP IN / OUT while playing");
+    snapToHits.onClick = [this]
+    {
+        loopIndicator.setSnapToHits (snapToHits.getToggleState());
+        settingsFile->setValue ("snapToHits", snapToHits.getToggleState());
+    };
+    snapToHits.setWantsKeyboardFocus (false);
+    snapToHits.setColour (juce::ToggleButton::textColourId, Porta::textDim);
+    addAndMakeVisible (snapToHits);
     loopButton.setTooltip ("Loop between IN and OUT while playing (L)");
     sosButton.setTooltip ("Sound-on-sound: recording adds to the tape instead of replacing it (S)");
 
@@ -1281,6 +1373,7 @@ void MainComponent::timerCallback()
     loopButton.setToggleState (engine.isLoopEnabled(), juce::dontSendNotification);
     sosButton.setToggleState (engine.soundOnSound.load(), juce::dontSendNotification);
     keepKnob.setAlpha (engine.soundOnSound.load() ? 1.0f : 0.5f);
+    analyser.update();
     loopIndicator.refresh();
     timeline.refresh();
     master.refresh();
@@ -1317,8 +1410,10 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (key.getModifiers().isCommandDown())
         return false;
 
-    if (c == 'i' || c == 'I')                    { engine.setLoopInHere(); return true; }
-    if (c == 'o' || c == 'O')                    { engine.setLoopOutHere(); return true; }
+    // (Option changes the typed character on a Mac, so go by the key)
+    const bool option = key.getModifiers().isAltDown();
+    if (c == 'i' || c == 'I' || (option && key.getKeyCode() == 'I')) { setLoopPointHere (true, option); return true; }
+    if (c == 'o' || c == 'O' || (option && key.getKeyCode() == 'O')) { setLoopPointHere (false, option); return true; }
     if (c == 'l' || c == 'L')                    { engine.setLoopEnabled (! engine.isLoopEnabled()); return true; }
     if (c == 's' || c == 'S')                    { engine.soundOnSound = ! engine.soundOnSound.load(); return true; }
     if (c >= '1' && c < '1' + TapeEngine::numTracks)
@@ -1328,6 +1423,27 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         return true;
     }
     return false;
+}
+
+//==============================================================================
+// A LOOP IN / OUT press lands where the tape is, but you hear a hit a little after the tape
+// passes it and press a little after that: while playing, take the hit you most likely meant
+// (the nearest within 200 ms before to 60 ms after the press, counting from 15 ms back).
+void MainComponent::setLoopPointHere (bool isIn, bool freely)
+{
+    auto point = (int64_t) std::llround (engine.getPositionSamples());
+    if (snapToHits.getToggleState() && ! freely && engine.getMode() == TapeEngine::Mode::playing)
+        if (auto overview = analyser.get())
+        {
+            const double rate = TapeEngine::tapeRate, here = (double) point;
+            if (auto* hit = overview->nearestHit (here - 0.015 * rate, here - 0.2 * rate, here + 0.06 * rate))
+                point = hit->sample;
+        }
+
+    if (isIn)
+        engine.setLoopIn (point);
+    else
+        engine.setLoopOut (point);
 }
 
 //==============================================================================
@@ -1596,7 +1712,7 @@ void MainComponent::resized()
     }
     {
         auto p = loopPanel.reduced (10, 6);
-        p.removeFromTop (16);
+        snapToHits.setBounds (p.removeFromTop (16).withTrimmedRight (56 + 3).removeFromRight (120).expanded (0, 2).translated (0, -1));
         auto row = p.removeFromTop (40);
         auto keepArea = row.removeFromRight (56);
         keepKnob.setBounds (keepArea.withTrimmedBottom (10).withSizeKeepingCentre (44, 44).translated (0, -2));
@@ -1605,6 +1721,6 @@ void MainComponent::resized()
         for (auto* b : { &loopInButton, &loopOutButton, &loopButton, &sosButton })
             b->setBounds (row.removeFromLeft (w).reduced (3));
         p.removeFromTop (8);
-        loopIndicator.setBounds (p.removeFromTop (44).reduced (3, 0));
+        loopIndicator.setBounds (p.reduced (3, 0).withTrimmedBottom (2));
     }
 }
