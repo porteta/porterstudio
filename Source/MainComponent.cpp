@@ -76,39 +76,45 @@ namespace
 juce::Array<int> PitchMarkers::visibleSteps() const
 {
     juce::Array<int> steps;
-    for (int st = -3; st <= 3; ++st)
-    {
-        const auto pct = percentForSemitones (st);
-        if (pct >= slider.getMinimum() - 1.0e-6 && pct <= slider.getMaximum() + 1.0e-6)
-            steps.add (st);
-    }
+    for (int st = (int) std::ceil (slider.getMinimum() - 1.0e-6); st <= (int) std::floor (slider.getMaximum() + 1.0e-6); ++st)
+        steps.add (st);
     return steps;
 }
 
 float PitchMarkers::xForStep (int st) const
 {
     // Slider and markers share the same x origin and width (see MainComponent::resized).
-    return slider.getPositionOfValue (percentForSemitones (st));
+    return slider.getPositionOfValue ((double) st);
 }
 
 void PitchMarkers::paint (juce::Graphics& g)
 {
-    const double currentSt = semitonesForPercent (slider.getValue());
+    const double currentSt = slider.getValue();
     g.setFont (juce::FontOptions (12.0f));
 
     for (auto st : visibleSteps())
     {
         const float x = xForStep (st);
         const bool active = std::abs (currentSt - st) < 0.02;
-        const bool wholeTone = st % 2 == 0;
+        // labelled: unison, whole tone, fourth, fifth, octave
+        const int a = std::abs (st);
+        const bool landmark = a == 0 || a == 2 || a == 5 || a == 7 || a == 12;
 
-        g.setColour (active ? Colours::accent : Colours::text.withAlpha (wholeTone ? 0.8f : 0.5f));
-        g.drawLine (x, 0.0f, x, wholeTone ? 7.0f : 5.0f, active ? 2.0f : 1.0f);
+        g.setColour (active ? Colours::accent : Colours::text.withAlpha (landmark ? 0.8f : 0.45f));
+        g.drawLine (x, 0.0f, x, landmark ? 7.0f : 4.0f, active ? 2.0f : 1.0f);
 
-        const juce::String text = st == 0 ? "0" : (st > 0 ? "+" : "-") + juce::String (std::abs (st)) + " st";
-
-        g.drawText (text, juce::Rectangle<float> (x - 24.0f, 7.0f, 48.0f, (float) getHeight() - 7.0f),
-                    juce::Justification::centredTop);
+        if (landmark || active)
+        {
+            const juce::String text = st == 0  ? juce::String ("0")
+                                    : a == 12 ? juce::String (st > 0 ? "+1 oct" : "-1 oct")
+                                              : (st > 0 ? "+" : "-") + juce::String (a) + " st";
+            // keep the end labels inside the strip
+            auto box = juce::Rectangle<float> (x - 26.0f, 7.0f, 52.0f, (float) getHeight() - 7.0f);
+            auto just = juce::Justification::centredTop;
+            if (box.getX() < 0.0f)                     { box.setX (0.0f); just = juce::Justification::topLeft; }
+            if (box.getRight() > (float) getWidth())   { box.setX ((float) getWidth() - box.getWidth()); just = juce::Justification::topRight; }
+            g.drawText (text, box, just);
+        }
     }
 }
 
@@ -121,8 +127,8 @@ void PitchMarkers::mouseDown (const juce::MouseEvent& e)
         const float d = std::abs (xForStep (st) - (float) e.x);
         if (d < bestDist) { bestDist = d; best = st; }
     }
-    if (bestDist < 30.0f)
-        slider.setValue (percentForSemitones (best), juce::sendNotificationSync);
+    if (bestDist < 12.0f)
+        slider.setValue ((double) best, juce::sendNotificationSync);
 }
 
 //==============================================================================
@@ -229,6 +235,133 @@ void MasterStrip::paint (juce::Graphics& g)
                     juce::Justification::centredRight);
         g.fillRect (m.getX() - 4.0f, y, 3.0f, 1.0f);
     }
+}
+
+//==============================================================================
+TempoDisplay::TempoDisplay()
+{
+    setTooltip ("Click tempo. Drag up or down or scroll to change it (Shift for tenths), double-click to type it.");
+    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+}
+
+void TempoDisplay::setBpm (double newBpm)
+{
+    if (! juce::approximatelyEqual (newBpm, bpm))
+    {
+        bpm = newBpm;
+        repaint();
+    }
+}
+
+void TempoDisplay::setLit (bool shouldBeLit)
+{
+    if (shouldBeLit != lit)
+    {
+        lit = shouldBeLit;
+        repaint();
+    }
+}
+
+void TempoDisplay::change (double newBpm)
+{
+    newBpm = juce::jlimit (Metronome::minBpm, Metronome::maxBpm, std::round (newBpm * 10.0) / 10.0);
+    if (! juce::approximatelyEqual (newBpm, bpm))
+    {
+        bpm = newBpm;
+        repaint();
+        if (onChange)
+            onChange (bpm);
+    }
+}
+
+void TempoDisplay::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (Porta::vfdBg);
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (Porta::bodyDark);
+    g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+
+    const auto colour = Porta::vfdRed.withAlpha (lit ? 1.0f : 0.45f);
+    auto label = r.removeFromBottom (16.0f);
+    g.setColour (colour.withMultipliedAlpha (0.8f));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 10.5f, juce::Font::bold));
+    g.drawText ("BPM", label.translated (0.0f, -3.0f), juce::Justification::centred);
+
+    if (editor == nullptr)
+    {
+        const bool whole = juce::approximatelyEqual (bpm, std::round (bpm));
+        g.setColour (colour);
+        g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), whole ? 30.0f : 24.0f, juce::Font::bold));
+        g.drawText (juce::String (bpm, whole ? 0 : 1), r.translated (0.0f, 2.0f), juce::Justification::centred);
+    }
+}
+
+void TempoDisplay::mouseDown (const juce::MouseEvent&)
+{
+    dragStartBpm = bpm;
+    dragging = true;
+}
+
+void TempoDisplay::mouseDrag (const juce::MouseEvent& e)
+{
+    const double perPixel = e.mods.isShiftDown() ? 0.1 / 3.0 : 1.0 / 3.0;
+    double next = dragStartBpm - e.getDistanceFromDragStartY() * perPixel;
+    if (! e.mods.isShiftDown())
+        next = std::round (next);
+    change (next);
+}
+
+void TempoDisplay::mouseUp (const juce::MouseEvent&)
+{
+    dragging = false;
+}
+
+void TempoDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    const double step = e.mods.isShiftDown() ? 0.1 : 1.0;
+    const double dir = (w.deltaY != 0.0f ? w.deltaY : w.deltaX) > 0.0f ? 1.0 : -1.0;
+    change (e.mods.isShiftDown() ? bpm + dir * step : std::round (bpm) + dir * step);
+}
+
+void TempoDisplay::mouseDoubleClick (const juce::MouseEvent&)
+{
+    editor = std::make_unique<juce::TextEditor>();
+    editor->setBounds (getLocalBounds().reduced (4).withTrimmedBottom (10));
+    editor->setJustification (juce::Justification::centred);
+    editor->setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 22.0f, juce::Font::bold));
+    editor->setColour (juce::TextEditor::backgroundColourId, Porta::vfdBg);
+    editor->setColour (juce::TextEditor::textColourId, Porta::vfdRed);
+    editor->setColour (juce::TextEditor::outlineColourId, Porta::vfdDim);
+    editor->setColour (juce::TextEditor::focusedOutlineColourId, Porta::vfdRed);
+    editor->setInputRestrictions (5, "0123456789.");
+    editor->setText (juce::String (bpm, juce::approximatelyEqual (bpm, std::round (bpm)) ? 0 : 1), false);
+    editor->selectAll();
+    editor->onReturnKey = [this] { finishEditing (true); };
+    editor->onEscapeKey = [this] { finishEditing (false); };
+    editor->onFocusLost = [this] { finishEditing (true); };
+    addAndMakeVisible (*editor);
+    editor->grabKeyboardFocus();
+    repaint();
+}
+
+void TempoDisplay::finishEditing (bool apply)
+{
+    if (editor == nullptr)
+        return;
+    const auto text = editor->getText();
+    // deleting the editor from inside its own callback isn't safe: do it after this returns
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<TempoDisplay> (this)]
+    {
+        if (safe != nullptr)
+        {
+            safe->editor.reset();
+            safe->repaint();
+        }
+    });
+    editor->onFocusLost = nullptr;
+    if (apply && text.getDoubleValue() > 0.0)
+        change (text.getDoubleValue());
 }
 
 //==============================================================================
@@ -876,6 +1009,44 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
     pan.setDoubleClickReturnValue (true, 0.0);
     pan.setColour (juce::Slider::rotarySliderFillColourId, Porta::knobGrey);
     pan.onValueChange = [this] { engine.track (index).pan = (float) pan.getValue(); };
+
+    // EQ / COMP knobs: double-click returns each to its neutral spot
+    auto setUpKnob = [this] (juce::Slider& k, const juce::String& label, juce::Colour colour, double lowest, double highest,
+                             double neutral, std::function<juce::String (double)> text, const juce::String& tip)
+    {
+        k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        k.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        k.setRange (lowest, highest);
+        k.setDoubleClickReturnValue (true, neutral);
+        k.setColour (juce::Slider::rotarySliderFillColourId, colour);
+        k.textFromValueFunction = std::move (text);
+        k.setPopupDisplayEnabled (true, true, getParentComponent() != nullptr ? getParentComponent() : this);
+        k.setTooltip (tip);
+        addAndMakeVisible (k);
+        knobLabels.push_back ({ &k, label });
+    };
+    auto db = [] (double v) { return (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; };
+    auto hz = [] (double v) { return v >= 1000.0 ? juce::String (v / 1000.0, 1) + " kHz" : juce::String ((int) v) + " Hz"; };
+
+    setUpKnob (hi, "HI", Porta::knobBlue, -ChannelSettings::shelfRangeDb, ChannelSettings::shelfRangeDb, 0.0, db,
+               "High EQ: shelf at 10 kHz, up to 10 dB of boost or cut (playback only)");
+    setUpKnob (lo, "LO", Porta::knobBlue, -ChannelSettings::shelfRangeDb, ChannelSettings::shelfRangeDb, 0.0, db,
+               "Low EQ: shelf at 100 Hz, up to 10 dB of boost or cut (playback only)");
+    setUpKnob (mid, "MID", Porta::knobPurple, -ChannelSettings::midRangeDb, ChannelSettings::midRangeDb, 0.0, db,
+               "Mid EQ: boost or cut at the FREQ setting, up to 12 dB (playback only)");
+    setUpKnob (midFreq, "FREQ", Porta::knobPurple, ChannelSettings::minMidHz, ChannelSettings::maxMidHz, 1000.0, hz,
+               "Mid EQ frequency: 250 Hz to 5 kHz");
+    midFreq.setSkewFactorFromMidPoint (std::sqrt ((double) ChannelSettings::minMidHz * ChannelSettings::maxMidHz));
+    setUpKnob (comp, "COMP", Porta::knobTeal, 0.0, 100.0, 0.0, [] (double v) { return juce::String ((int) v) + "%"; },
+               "Compressor: turn up to even out the level (it adds gain back automatically). "
+               "The light shows it working. Playback only.");
+    knobLabels.push_back ({ &pan, "PAN" });
+
+    hi.onValueChange      = [this] { engine.track (index).eqHi = (float) hi.getValue(); };
+    lo.onValueChange      = [this] { engine.track (index).eqLo = (float) lo.getValue(); };
+    mid.onValueChange     = [this] { engine.track (index).eqMid = (float) mid.getValue(); };
+    midFreq.onValueChange = [this] { engine.track (index).eqMidHz = (float) midFreq.getValue(); };
+    comp.onValueChange    = [this] { engine.track (index).comp = (float) (comp.getValue() / 100.0); };
     addAndMakeVisible (pan);
 
     fader.setRange (0.0, 1.0);
@@ -949,6 +1120,11 @@ void ChannelStrip::syncFromEngine()
     auto& tr = engine.track (index);
     fader.setValue (tr.level.load(), juce::dontSendNotification);
     pan.setValue (tr.pan.load(), juce::dontSendNotification);
+    hi.setValue (tr.eqHi.load(), juce::dontSendNotification);
+    lo.setValue (tr.eqLo.load(), juce::dontSendNotification);
+    mid.setValue (tr.eqMid.load(), juce::dontSendNotification);
+    midFreq.setValue (tr.eqMidHz.load(), juce::dontSendNotification);
+    comp.setValue (tr.comp.load() * 100.0, juce::dontSendNotification);
     mute.setToggleState (tr.muted.load(), juce::dontSendNotification);
     format.setToggleState (tr.stereo.load(), juce::dontSendNotification);
     format.setButtonText (tr.stereo.load() ? "STEREO" : "MONO");
@@ -973,11 +1149,23 @@ void ChannelStrip::refresh()
 
     arm.setToggleState (tr.armed.load(), juce::dontSendNotification);
 
-    const bool locked = engine.trackHasAudio (index) || tr.armed.load();
+    const bool hasAudio = engine.trackHasAudio (index);
+    if (erase.isEnabled() != hasAudio)   // nothing on the track: nothing to erase
+        erase.setEnabled (hasAudio);
+
+    const bool locked = hasAudio || tr.armed.load();
     format.setAlpha (locked ? 0.5f : 1.0f);
     format.setTooltip (locked ? "Locked: erase (and disarm) the track to change mono/stereo"
                               : "Switch between a mono and a stereo track");
     pan.setTooltip (stereo ? "Balance" : "Pan");
+
+    // the COMP light: brighter the more it's turning the sound down (full at 6 dB)
+    const float reduction = tr.comp.load() > 0.0f ? juce::jlimit (0.0f, 1.0f, tr.gainReduction.load() / 6.0f) : 0.0f;
+    if (std::abs (reduction - shownReduction) > 0.02f)
+    {
+        shownReduction = reduction;
+        repaint (compLed.expanded (4.0f).getSmallestIntegerContainer());
+    }
 }
 
 void ChannelStrip::paint (juce::Graphics& g)
@@ -988,6 +1176,26 @@ void ChannelStrip::paint (juce::Graphics& g)
     g.fillRect (r.getRight() - 2, r.getY() + 6, 1, r.getHeight() - 12);
     g.setColour (Porta::bodyLight);
     g.fillRect (r.getRight() - 1, r.getY() + 6, 1, r.getHeight() - 12);
+
+    // knob captions under each knob
+    g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+    for (auto& [knob, label] : knobLabels)
+    {
+        g.setColour (Porta::textDim);
+        g.drawText (label, knob->getBounds().withY (knob->getBottom() - 1).withHeight (12), juce::Justification::centred);
+    }
+
+    // COMP light
+    if (! compLed.isEmpty())
+    {
+        if (shownReduction > 0.0f)
+        {
+            g.setColour (Porta::ledAmber.withAlpha (0.35f * shownReduction));
+            g.fillEllipse (compLed.expanded (2.5f));
+        }
+        g.setColour (Porta::ledAmber.darker (0.8f).withSaturation (0.4f).interpolatedWith (Porta::ledAmber, shownReduction));
+        g.fillEllipse (compLed);
+    }
 }
 
 void ChannelStrip::resized()
@@ -1001,7 +1209,15 @@ void ChannelStrip::resized()
     r.removeFromTop (8);
     arm.setBounds (r.removeFromTop (30));
     r.removeFromTop (6);
-    pan.setBounds (r.removeFromTop (54));
+    // three rows of two knobs, each with a caption underneath
+    for (auto [left, right] : { std::pair { &hi, &lo }, std::pair { &mid, &midFreq }, std::pair { &comp, &pan } })
+    {
+        auto row = r.removeFromTop (48);
+        auto knobs = row.withTrimmedBottom (12);
+        left->setBounds (knobs.removeFromLeft (row.getWidth() / 2).withSizeKeepingCentre (38, 38));
+        right->setBounds (knobs.withSizeKeepingCentre (38, 38));
+    }
+    compLed = juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ (float) comp.getX() - 1.0f, (float) comp.getBottom() + 5.0f });
     erase.setBounds (r.removeFromBottom (24));
     r.removeFromBottom (6);
     mute.setBounds (r.removeFromBottom (26));
@@ -1042,20 +1258,22 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
 
     pitchLabel.setColour (juce::Label::textColourId, Colours::text);
     addAndMakeVisible (pitchLabel);
-    pitch.setRange (-TapeEngine::maxVarispeed * 100.0, TapeEngine::maxVarispeed * 100.0, 0.01);
+    // in semitones: an octave either way (tape speed half to double)
+    pitch.setRange (TapeEngine::semitonesForVarispeed (TapeEngine::minVarispeed),
+                    TapeEngine::semitonesForVarispeed (TapeEngine::maxVarispeed), 0.01);
     pitch.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    pitch.textFromValueFunction = [] (double pct)
+    pitch.textFromValueFunction = [] (double st)
     {
-        const auto st = PitchMarkers::semitonesForPercent (pct);
-        return (pct >= 0 ? "+" : "") + juce::String (pct, 2) + " %  ("
-             + (st >= 0 ? "+" : "") + juce::String (st, 2) + " st)";
+        const auto pct = TapeEngine::varispeedForSemitones (st) * 100.0;
+        return (st >= 0 ? "+" : "") + juce::String (st, 2) + " st  ("
+             + (pct >= 0 ? "+" : "") + juce::String (pct, 1) + " %)";
     };
     pitch.valueFromTextFunction = [] (const juce::String& text) { return text.getDoubleValue(); };
     pitch.updateText();
     pitch.setDoubleClickReturnValue (true, 0.0);
     pitch.onValueChange = [this]
     {
-        engine.setVarispeed (pitch.getValue() / 100.0);
+        engine.setVarispeed (TapeEngine::varispeedForSemitones (pitch.getValue()));
         pitchMarkers.repaint();
     };
     addAndMakeVisible (pitch);
@@ -1071,6 +1289,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     latencyTrim.setTextValueSuffix (" ms");
     latencyTrim.setDoubleClickReturnValue (true, 0.0);
     latencyTrim.setTooltip ("Extra overdub alignment. Positive moves new recordings earlier.");
+    latencyLabel.setTooltip ("Overdub latency: what the audio interface reports, plus the trim");
     latencyTrim.onValueChange = [this]
     {
         engine.userLatencyMs = latencyTrim.getValue();
@@ -1119,6 +1338,34 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     snapToHits.setWantsKeyboardFocus (false);
     snapToHits.setColour (juce::ToggleButton::textColourId, Porta::textDim);
     addAndMakeVisible (snapToHits);
+
+    // click
+    tempo.onChange = [this] (double bpm) { engine.metronome.bpm = bpm; };
+    addAndMakeVisible (tempo);
+    Porta::setLed (clickButton, Porta::ledGreen);
+    clickButton.onClick = [this] { engine.metronome.enabled = ! engine.metronome.enabled.load(); };
+    clickButton.setTooltip ("Click / drum groove on or off (C). It plays while the tape rolls, locked to the tape, "
+                            "and is never recorded. Saved with the tape.");
+    tapButton.onClick = [this] { tapTempo(); };
+    tapButton.setTooltip ("Tap the tempo: tap a few times on the beat (T)");
+    for (int i = 0; i < Metronome::numGrooves; ++i)
+        grooveBox.addItem (Metronome::grooveName (i), i + 1);
+    grooveBox.setSelectedId (1, juce::dontSendNotification);
+    grooveBox.onChange = [this] { engine.metronome.groove = grooveBox.getSelectedId() - 1; };
+    grooveBox.setTooltip ("What the click plays: a plain click or a basic drum groove");
+    grooveBox.setWantsKeyboardFocus (false);
+    addAndMakeVisible (grooveBox);
+    clickLevel.setRange (0.0, 100.0, 1.0);
+    clickLevel.setDoubleClickReturnValue (true, 50.0);
+    clickLevel.setColour (juce::Slider::rotarySliderFillColourId, Porta::knobGreen);
+    clickLevel.textFromValueFunction = [] (double v) { return juce::String ((int) v) + "%"; };
+    clickLevel.setPopupDisplayEnabled (true, true, this);
+    clickLevel.setTooltip ("Click level");
+    clickLevel.onValueChange = [this] { engine.metronome.level = (float) (clickLevel.getValue() / 100.0); };
+    addAndMakeVisible (clickLevel);
+    clickLevelLabel.setJustificationType (juce::Justification::centred);
+    clickLevelLabel.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    addAndMakeVisible (clickLevelLabel);
     loopButton.setTooltip ("Loop between IN and OUT while playing (L)");
     sosButton.setTooltip ("Sound-on-sound: recording adds to the tape instead of replacing it (S)");
 
@@ -1146,7 +1393,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     Porta::setLed (recButton, Porta::ledRed);
     Porta::setLed (playButton, Porta::ledGreen);
     for (auto* b : { &rew, &ff, &stopButton, &playButton, &recButton, &rtz, &zero, &settings, &exportButton,
-                     &loopInButton, &loopOutButton, &loopButton, &sosButton })
+                     &loopInButton, &loopOutButton, &loopButton, &sosButton, &clickButton, &tapButton })
     {
         b->setWantsKeyboardFocus (false);
         addAndMakeVisible (b);
@@ -1169,7 +1416,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     addAndMakeVisible (exportVarispeed);
 
     setWantsKeyboardFocus (true);
-    setSize (1440, 720);
+    setSize (1440, 800);
 
     if (isMainUi)
         openInitialTape();
@@ -1284,7 +1531,9 @@ void MainComponent::loadTrimForDevice()
             if (k.startsWith (latencyKeyPrefix()) && props[k].fromFirstOccurrenceOf (";", false, false).startsWith ("measured"))
             {
                 value = props[k];
-                note = "Measured at " + k.fromFirstOccurrenceOf (" @ ", false, false) + ". Recalibrate";
+                note = "Recalibrate this setup";
+                calibrationState.setTooltip ("Using the trim measured at " + k.fromFirstOccurrenceOf (" @ ", false, false)
+                                             + ". Calibrate again for the current sample rate and buffer size.");
                 break;
             }
     }
@@ -1295,6 +1544,9 @@ void MainComponent::loadTrimForDevice()
         note = parts.isEmpty()                ? "Not calibrated"
              : parts[1] == "measured"         ? "Calibrated " + parts[2]
                                               : "Set by hand";
+
+    if (! note.startsWith ("Recalibrate"))
+        calibrationState.setTooltip ({});
 
     const juce::ScopedValueSetter<bool> svs (loadingTrim, true);
     latencyTrim.setValue (trim, juce::sendNotificationSync);
@@ -1371,6 +1623,10 @@ void MainComponent::timerCallback()
     counter.setText ((t < 0.0 ? "" : " ") + formatCounter (t), juce::dontSendNotification);
 
     loopButton.setToggleState (engine.isLoopEnabled(), juce::dontSendNotification);
+    clickButton.setToggleState (engine.metronome.enabled.load(), juce::dontSendNotification);
+    tempo.setLit (engine.metronome.enabled.load());
+    if (! tempo.isBeingEdited())
+        tempo.setBpm (engine.metronome.bpm.load());
     sosButton.setToggleState (engine.soundOnSound.load(), juce::dontSendNotification);
     keepKnob.setAlpha (engine.soundOnSound.load() ? 1.0f : 0.5f);
     analyser.update();
@@ -1382,7 +1638,7 @@ void MainComponent::timerCallback()
     playButton.setToggleState (mode == TapeEngine::Mode::playing, juce::dontSendNotification);
     recButton.setToggleState (engine.isRecordEngaged(), juce::dontSendNotification);
 
-    latencyLabel.setText ("Overdub latency: " + juce::String (engine.getReportedLatencyMs(), 1) + " ms + trim",
+    latencyLabel.setText ("Latency " + juce::String (engine.getReportedLatencyMs(), 1) + " ms + trim",
                           juce::dontSendNotification);
 
     for (auto* s : strips)
@@ -1415,6 +1671,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 'i' || c == 'I' || (option && key.getKeyCode() == 'I')) { setLoopPointHere (true, option); return true; }
     if (c == 'o' || c == 'O' || (option && key.getKeyCode() == 'O')) { setLoopPointHere (false, option); return true; }
     if (c == 'l' || c == 'L')                    { engine.setLoopEnabled (! engine.isLoopEnabled()); return true; }
+    if (c == 'c' || c == 'C')                    { engine.metronome.enabled = ! engine.metronome.enabled.load(); return true; }
+    if (c == 't' || c == 'T')                    { tapTempo(); return true; }
     if (c == 's' || c == 'S')                    { engine.soundOnSound = ! engine.soundOnSound.load(); return true; }
     if (c >= '1' && c < '1' + TapeEngine::numTracks)
     {
@@ -1423,6 +1681,31 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         return true;
     }
     return false;
+}
+
+//==============================================================================
+// Tempo from the gaps between recent taps; a pause of over 2 s starts a new count.
+void MainComponent::tapTempo()
+{
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (! taps.isEmpty() && now - taps.getLast() > 2000.0)
+        taps.clear();
+    taps.add (now);
+    while (taps.size() > 6)
+        taps.remove (0);
+
+    if (taps.size() >= 2)
+    {
+        const double beatMs = (taps.getLast() - taps.getFirst()) / (taps.size() - 1);
+        setTempo (std::round (60000.0 / beatMs));
+    }
+}
+
+void MainComponent::setTempo (double bpm)
+{
+    bpm = juce::jlimit (Metronome::minBpm, Metronome::maxBpm, bpm);
+    engine.metronome.bpm = bpm;
+    tempo.setBpm (bpm);
 }
 
 //==============================================================================
@@ -1525,9 +1808,12 @@ void MainComponent::syncUiFromEngine()
     for (auto* s : strips)
         s->syncFromEngine();
 
-    pitch.setValue (engine.getVarispeed() * 100.0, juce::dontSendNotification);
+    pitch.setValue (TapeEngine::semitonesForVarispeed (engine.getVarispeed()), juce::dontSendNotification);
     keepKnob.setValue (engine.overdubKeep.load() * 100.0, juce::dontSendNotification);
     pitchMarkers.repaint();
+    grooveBox.setSelectedId (engine.metronome.groove.load() + 1, juce::dontSendNotification);
+    clickLevel.setValue (engine.metronome.level.load() * 100.0, juce::dontSendNotification);
+    tempo.setBpm (engine.metronome.bpm.load());
 }
 
 void MainComponent::askForName (const juce::String& title, const juce::String& initial,
@@ -1666,14 +1952,34 @@ void MainComponent::resized()
     auto top = r.removeFromTop (60);
     counter.setBounds (top.removeFromLeft (220));
     top.removeFromLeft (20);
+
+    // click, at the right: tempo display, then CLICK / TAP over the groove menu, then the level knob
+    {
+        auto area = top.removeFromRight (300);
+        tempo.setBounds (area.removeFromLeft (84));
+        area.removeFromLeft (8);
+        {
+            auto knob = area.removeFromRight (48);
+            clickLevelLabel.setBounds (knob.removeFromBottom (12).translated (0, 2));
+            clickLevel.setBounds (knob.withSizeKeepingCentre (42, 42).translated (0, 1));
+        }
+        area.removeFromRight (6);
+        auto row = area.removeFromTop (28);
+        clickButton.setBounds (row.removeFromLeft (row.getWidth() * 3 / 5).withTrimmedRight (3));
+        tapButton.setBounds (row.withTrimmedLeft (3));
+        area.removeFromTop (4);
+        grooveBox.setBounds (area.removeFromTop (28));
+        top.removeFromRight (16);
+    }
+
     status.setBounds (top.removeFromTop (28));
     top.removeFromTop (4);
-    latencyLabel.setBounds (top.removeFromLeft (200));
-    latencyTrim.setBounds (top.removeFromLeft (260));
-    top.removeFromLeft (10);
-    calibrateButton.setBounds (top.removeFromLeft (110).reduced (0, 1));
-    top.removeFromLeft (10);
-    calibrationState.setBounds (top.removeFromLeft (260));
+    latencyLabel.setBounds (top.removeFromLeft (152));
+    latencyTrim.setBounds (top.removeFromLeft (200));
+    top.removeFromLeft (8);
+    calibrateButton.setBounds (top.removeFromLeft (100).reduced (0, 1));
+    top.removeFromLeft (8);
+    calibrationState.setBounds (top);
 
     r.removeFromTop (8);
     auto bottom = r.removeFromBottom (166);

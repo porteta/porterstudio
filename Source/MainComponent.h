@@ -19,7 +19,8 @@ private:
     juce::Colour litColour { 0xffff3b2f }, dimColour { 0xff3d0d0a };   // red display by default
 };
 
-// Tick marks under the pitch slider at semitone steps. Click one to jump to it exactly.
+// Tick marks under the pitch slider (which is in semitones) at every semitone, labelled at the
+// musical landmarks. Click near one to jump to it exactly.
 class PitchMarkers : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -28,8 +29,6 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    static double percentForSemitones (double st)  { return (std::pow (2.0, st / 12.0) - 1.0) * 100.0; }
-    static double semitonesForPercent (double pct) { return 12.0 * std::log2 (1.0 + pct / 100.0); }
 
 private:
     juce::Array<int> visibleSteps() const;
@@ -63,6 +62,39 @@ private:
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
     LevelMeter meter;
+
+    // playback EQ and compressor, in rows of two above the fader: HI LO / MID FREQ / COMP PAN
+    juce::Slider hi, lo, mid, midFreq, comp;
+    std::vector<std::pair<juce::Slider*, juce::String>> knobLabels;
+    juce::Rectangle<float> compLed;
+    float shownReduction = 0.0f;
+};
+
+// The click's tempo on a small red display like the counter. Drag up or down or scroll to change
+// it (Shift for tenths), double-click to type it.
+class TempoDisplay : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    TempoDisplay();
+    std::function<void (double)> onChange;
+    void setBpm (double newBpm);
+    void setLit (bool shouldBeLit);
+    bool isBeingEdited() const { return dragging || editor != nullptr; }
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
+private:
+    void change (double newBpm);
+    void finishEditing (bool apply);
+
+    double bpm = 120.0, dragStartBpm = 120.0;
+    bool lit = false, dragging = false;
+    std::unique_ptr<juce::TextEditor> editor;
 };
 
 // Output section: master fader, stereo meter with a scale and a clip light.
@@ -243,6 +275,16 @@ private:
     juce::ToggleButton exportVarispeed { "Export at current pitch" };
     juce::ToggleButton monitorInputs { "Monitor inputs through PorterStudio" };
     juce::ToggleButton snapToHits { "SNAP TO HITS" };
+
+    // click / metronome (top right)
+    TempoDisplay tempo;
+    juce::TextButton clickButton { "CLICK" }, tapButton { "TAP" };
+    juce::ComboBox grooveBox;
+    juce::Slider clickLevel { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+    juce::Label clickLevelLabel { {}, "LEVEL" };
+    juce::Array<double> taps;   // ms timestamps of recent TAP presses
+    void tapTempo();
+    void setTempo (double bpm);
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TooltipWindow tooltips { this, 600 };

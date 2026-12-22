@@ -1,4 +1,6 @@
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <exception>
+#include <typeinfo>
 #include "MainComponent.h"
 #include "PortaLookAndFeel.h"
 #include "CalibrationDialog.h"
@@ -14,6 +16,7 @@ public:
 
     void initialise (const juce::String&) override
     {
+        installCrashLogger();
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
 
         if (! isSnapshotRun())
@@ -49,7 +52,7 @@ public:
             juce::Timer::callAfterDelay (300, [out]
             {
                 MainComponent ui (false);
-                ui.setSize (1440, 720);
+                ui.setSize (1440, 800);
                 ui.refreshDisplays();
                 auto image = ui.createComponentSnapshot (ui.getLocalBounds(), true, 2.0f);
                 out.deleteFile();
@@ -79,7 +82,7 @@ public:
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);
             setResizable (true, true);
-            setResizeLimits (1300, 640, 2800, 1600);
+            setResizeLimits (1300, 720, 2800, 1600);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
         }
@@ -91,6 +94,28 @@ public:
     };
 
 private:
+    // An exception nothing catches ends the app, and the system's crash report doesn't say what it
+    // was. Note its type and message in ~/Library/Logs/PorterStudio/crash.log first.
+    static void installCrashLogger()
+    {
+        std::set_terminate ([]
+        {
+            juce::String what = "no exception (std::terminate called directly)";
+            if (auto e = std::current_exception())
+            {
+                try { std::rethrow_exception (e); }
+                catch (const std::exception& x) { what = juce::String (typeid (x).name()) + ": " + x.what(); }
+                catch (...)                     { what = "an exception that isn't a std::exception"; }
+            }
+            const auto log = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                                 .getChildFile ("Library/Logs/PorterStudio/crash.log");
+            log.getParentDirectory().createDirectory();
+            log.appendText (juce::Time::getCurrentTime().toString (true, true, true, true) + "  PorterStudio "
+                            + JUCE_APPLICATION_VERSION_STRING + "  uncaught " + what + "\n");
+            std::abort();
+        });
+    }
+
     // One-time move of the library and settings from the app's old names ("Tracker", then "FourTrack").
     static void migrateFromOldNames()
     {

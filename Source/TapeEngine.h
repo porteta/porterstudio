@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
@@ -10,6 +12,8 @@
 // at `speed`, which is what gives varispeed, audible shuttle, and motor
 // spin-up/spin-down.
 #include "LatencyCalibrator.h"
+#include "Metronome.h"
+#include "ChannelDsp.h"
 
 class TapeEngine : public juce::AudioIODeviceCallback
 {
@@ -18,7 +22,10 @@ public:
     static constexpr double tapeRate = 48000.0;
     static constexpr double tapeSeconds = 15.0 * 60.0;
     static constexpr double shuttleSpeed = 12.0;
-    static constexpr double maxVarispeed = 0.125;         // +/-12.5%: just enough for a whole tone up (+12.25%)
+    // Varispeed range: an octave either way, so tape speed from half (-50%) to double (+100%).
+    static constexpr double minVarispeed = -0.5, maxVarispeed = 1.0;
+    static double varispeedForSemitones (double st)  { return std::pow (2.0, st / 12.0) - 1.0; }
+    static double semitonesForVarispeed (double vs)  { return 12.0 * std::log2 (1.0 + vs); }
 
     enum class Mode { stopped, playing, fastForward, rewind };
 
@@ -28,6 +35,10 @@ public:
         // Index into the device's active inputs. Stereo tracks use this channel and the next one.
         std::atomic<int> inputChannel { 0 };
         std::atomic<float> level { 0.8f }, pan { 0.0f };   // pan acts as balance on stereo tracks
+        // playback EQ and compressor (see ChannelDsp): dB, Hz, 0..1
+        std::atomic<float> eqLo { 0.0f }, eqMid { 0.0f }, eqMidHz { 1000.0f }, eqHi { 0.0f }, comp { 0.0f };
+        std::atomic<float> gainReduction { 0.0f };          // dB, published by the audio thread
+        ChannelSettings settings() const { return { eqLo.load(), eqMid.load(), eqMidHz.load(), eqHi.load(), comp.load() }; }
         std::atomic<float> peak[2] { 0.0f, 0.0f };
         std::atomic<int64_t> extent { 0 };                  // last tape sample written, 0 = empty
         std::atomic<uint32_t> audioGeneration { 0 };        // bumps whenever the track's audio changes
@@ -54,7 +65,7 @@ public:
     double getCounterSeconds() const     { return (publishedPos.load() - zeroPos.load()) / tapeRate; }
     double getRecordedSeconds() const    { return (double) highWater.load() / tapeRate; }
 
-    void setVarispeed (double fraction)  { varispeed = juce::jlimit (-maxVarispeed, maxVarispeed, fraction); }
+    void setVarispeed (double fraction)  { varispeed = juce::jlimit (minVarispeed, maxVarispeed, fraction); }
     double getVarispeed() const          { return varispeed.load(); }
 
     Track& track (int i)                 { return tracks[(size_t) i]; }
@@ -69,6 +80,9 @@ public:
 
     // Measures the real round trip through a loopback; owns the audio while it runs.
     LatencyCalibrator calibrator;
+
+    // Click / drum groove locked to the tape. Plays to the outputs only: never recorded or exported.
+    Metronome metronome;
     std::atomic<double> userLatencyMs { 0.0 };
 
     // Pass armed tracks' inputs to the output. Off by default: most interfaces monitor the
@@ -130,6 +144,9 @@ public:
 
 private:
     float readHermite (const float* data, double position) const noexcept;
+    // Mixer gains: constant-power pan for mono tracks, balance for stereo ones.
+    static void panGains (float pan, bool stereo, float& gainL, float& gainR) noexcept;
+    std::array<ChannelDsp, numTracks> channelDsp;   // audio thread
     void locateToLoopInIfOutside();
     std::array<Track, numTracks> tracks;
     std::array<std::array<float*, 2>, numTracks> tape {};   // [track][channel]

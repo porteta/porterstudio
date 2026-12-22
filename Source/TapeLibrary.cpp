@@ -135,6 +135,13 @@ juce::var TapeLibrary::buildSettings (TapeEngine& e, const UiState& ui) const
     obj->setProperty ("soundOnSound", e.soundOnSound.load());
     obj->setProperty ("keep", e.overdubKeep.load());
 
+    auto* click = new juce::DynamicObject();
+    click->setProperty ("on", e.metronome.enabled.load());
+    click->setProperty ("bpm", e.metronome.bpm.load());
+    click->setProperty ("groove", e.metronome.groove.load());
+    click->setProperty ("level", e.metronome.level.load());
+    obj->setProperty ("click", juce::var (click));
+
     juce::Array<juce::var> trackList;
     for (int t = 0; t < TapeEngine::numTracks; ++t)
     {
@@ -146,6 +153,11 @@ juce::var TapeLibrary::buildSettings (TapeEngine& e, const UiState& ui) const
         to->setProperty ("muted", tr.muted.load());
         to->setProperty ("input", tr.inputChannel.load());
         to->setProperty ("name", ui.trackNames[(size_t) t]);
+        to->setProperty ("eqLo", tr.eqLo.load());
+        to->setProperty ("eqMid", tr.eqMid.load());
+        to->setProperty ("eqMidHz", tr.eqMidHz.load());
+        to->setProperty ("eqHi", tr.eqHi.load());
+        to->setProperty ("comp", tr.comp.load());
         trackList.add (juce::var (to));
     }
     obj->setProperty ("tracks", trackList);
@@ -253,6 +265,11 @@ juce::Result TapeLibrary::load (TapeEngine& e, const juce::File& folder, UiState
             tr.muted = (bool) getOr (to, "muted", false);
             tr.inputChannel = (int) getOr (to, "input", t);
             ui.trackNames[(size_t) t] = getOr (to, "name", juce::String()).toString();
+            tr.eqLo = (float) juce::jlimit (-10.0, 10.0, (double) getOr (to, "eqLo", 0.0));
+            tr.eqMid = (float) juce::jlimit (-12.0, 12.0, (double) getOr (to, "eqMid", 0.0));
+            tr.eqMidHz = (float) juce::jlimit (250.0, 5000.0, (double) getOr (to, "eqMidHz", 1000.0));
+            tr.eqHi = (float) juce::jlimit (-10.0, 10.0, (double) getOr (to, "eqHi", 0.0));
+            tr.comp = (float) juce::jlimit (0.0, 1.0, (double) getOr (to, "comp", 0.0));
         }
     }
 
@@ -289,6 +306,12 @@ juce::Result TapeLibrary::load (TapeEngine& e, const juce::File& folder, UiState
     e.setLoopEnabled ((bool) getOr (json, "loopEnabled", false));
     e.soundOnSound = (bool) getOr (json, "soundOnSound", false);
     e.overdubKeep = (float) (double) getOr (json, "keep", 1.0);
+
+    const auto click = json["click"];
+    e.metronome.enabled = (bool) getOr (click, "on", false);
+    e.metronome.bpm = juce::jlimit (Metronome::minBpm, Metronome::maxBpm, (double) getOr (click, "bpm", 120.0));
+    e.metronome.groove = juce::jlimit (0, Metronome::numGrooves - 1, (int) getOr (click, "groove", 0));
+    e.metronome.level = (float) juce::jlimit (0.0, 1.0, (double) getOr (click, "level", 0.5));
     e.setTransportDirect ((double) getOr (json, "position", 0.0), (double) getOr (json, "zero", 0.0),
                           (juce::int64) getOr (json, "loopIn", -1), (juce::int64) getOr (json, "loopOut", -1));
 

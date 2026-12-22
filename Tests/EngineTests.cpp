@@ -152,6 +152,39 @@ int main()
     }
 
     {
+        // A full octave either way: record 500 Hz at normal speed, play it at half and double speed.
+        // Double speed still plays at full level (fast winding is the only thing turned down).
+        float normalPeak = 0.0f;
+        for (auto [vs, wantHz] : { std::pair { 0.0, 500.0 }, std::pair { -0.5, 250.0 }, std::pair { 1.0, 1000.0 } })
+        {
+            TapeEngine e;
+            e.track (0).armed = true;
+            e.toggleRecord();       run (e, 6.0, 500.0, phase);
+            e.stop();               run (e, 0.5, 0, phase);
+            e.returnToZero();       run (e, 2.0, 0, phase);
+            e.track (0).armed = false;
+            e.setVarispeed (vs);
+            std::vector<float> out;
+            e.play();               run (e, 2.0, 0, phase, &out);
+            char name[64];
+            std::snprintf (name, sizeof name, "octave: play at %+.0f%% (Hz)", vs * 100);
+            ok &= check (name, measureHz (out, 0.8, 1.8), wantHz, 2.0);
+            float pk = 0.0f;
+            for (size_t i = (size_t) (0.8 * fs); i < (size_t) (1.8 * fs); ++i) pk = std::max (pk, std::abs (out[i]));
+            if (vs == 0.0)   // NOLINT: exact
+                normalPeak = pk;
+            else
+                ok &= check ("octave: same level as normal speed (ratio)", pk / normalPeak, 1.0, 0.03);
+        }
+        TapeEngine e;
+        e.setVarispeed (3.0);
+        ok &= check ("octave: speed tops out at double", e.getVarispeed(), 1.0, 1e-9);
+        e.setVarispeed (-0.9);
+        ok &= check ("octave: and bottoms out at half", e.getVarispeed(), -0.5, 1e-9);
+        ok &= check ("octave: 12 st is double speed", TapeEngine::varispeedForSemitones (12.0), 1.0, 1e-12);
+    }
+
+    {
         // Stereo track records an input pair and keeps the channels separate; mono tracks
         // can't change format once they hold audio.
         TapeEngine e;
@@ -569,6 +602,295 @@ int main()
             ok &= check ("overview: peak of the stereo click", ov->peakBetween (1.99 * fs, 2.01 * fs), 0.8, 1.0e-6);
             ok &= check ("overview: nearest hit stays in range", ov->nearestHit (3.5 * fs, 3.0 * fs, 4.0 * fs) == nullptr ? 1.0 : 0.0, 1.0, 0.0);
         }
+    }
+
+
+    // ---- Metronome ----
+    {
+        // Start times (seconds of output) of each sound: where the output rises out of silence.
+        auto onsetsIn = [] (const std::vector<float>& x, float threshold = 0.02f)
+        {
+            std::vector<double> t;
+            int quiet = 1000;
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                if (std::abs (x[i]) > threshold && quiet >= 2000)
+                    t.push_back ((double) i / fs);
+                quiet = std::abs (x[i]) > threshold ? 0 : quiet + 1;
+            }
+            return t;
+        };
+        // (from the 2nd beat: the first one, from a stop, waits for the motor to spin up)
+        auto spacingOk = [] (const std::vector<double>& t, double want, double tolMs)
+        {
+            for (size_t i = 2; i < t.size(); ++i)
+                if (std::abs ((t[i] - t[i - 1]) - want) * 1000.0 > tolMs)
+                {
+                    std::printf ("    gap %zu: %.4f s, want %.4f\n", i, t[i] - t[i - 1], want);
+                    return false;
+                }
+            return ! t.empty();
+        };
+
+        {
+            TapeEngine e;
+            e.metronome.enabled = true;
+            e.metronome.bpm = 120.0;
+            e.play();
+            std::vector<float> out;
+            double ph = 0.0;
+            run (e, 4.2, 0.0, ph, &out);
+            const auto t = onsetsIn (out);
+            ok &= check ("click: 120 BPM plays every beat from the top", (double) t.size(), 9.0, 0.0);
+            ok &= check ("click: first beat once the motor is up (ms)", t.empty() ? 999.0 : t[0] * 1000.0, 60.0, 40.0);
+            ok &= check ("click: beats 0.5 s apart", spacingOk (t, 0.5, 1.0) ? 1.0 : 0.0, 1.0, 0.0);
+
+            // the downbeat is the louder, higher click
+            auto peakNear = [&] (double sec)
+            {
+                float p = 0.0f;
+                for (int i = 0; i < 400; ++i)
+                    p = std::max (p, std::abs (out[(size_t) (sec * fs) + (size_t) i]));
+                return p;
+            };
+            ok &= check ("click: bar 2 downbeat accented", peakNear (t[4]) > peakNear (t[5]) * 1.3f ? 1.0 : 0.0, 1.0, 0.0);
+        }
+
+        {
+            // a loop from 1.0 to 3.0 s keeps the beat steady across the wrap
+            TapeEngine e;
+            e.metronome.enabled = true;
+            e.metronome.bpm = 120.0;
+            e.setLoopPoints ((int64_t) (1.0 * fs), (int64_t) (3.0 * fs));
+            e.setLoopEnabled (true);
+            e.play();
+            std::vector<float> out;
+            double ph = 0.0;
+            run (e, 7.0, 0.0, ph, &out);
+            const auto t = onsetsIn (out);
+            ok &= check ("click: steady across loop wraps", spacingOk (t, 0.5, 1.5) ? 1.0 : 0.0, 1.0, 0.0);
+            ok &= check ("click: beats while looping", (double) t.size(), 14.0, 0.0);
+        }
+
+        {
+            // +10% varispeed: the tape's click runs 10% faster, like a recorded click track
+            TapeEngine e;
+            e.metronome.enabled = true;
+            e.metronome.bpm = 100.0;
+            e.setVarispeed (0.1);
+            e.play();
+            std::vector<float> out;
+            double ph = 0.0;
+            run (e, 4.0, 0.0, ph, &out);
+            ok &= check ("click: follows varispeed", spacingOk (onsetsIn (out), 0.6 / 1.1, 1.0) ? 1.0 : 0.0, 1.0, 0.0);
+        }
+
+        {
+            // a groove: kick/snare/hats at 90 BPM, 8th-note hats give a sound every 1/3 s
+            TapeEngine e;
+            e.metronome.enabled = true;
+            e.metronome.bpm = 90.0;
+            e.metronome.groove = Metronome::rock;
+            e.play();
+            std::vector<float> out;
+            double ph = 0.0;
+            run (e, 2.8, 0.0, ph, &out);
+            float pk = 0.0f;
+            for (float v : out) pk = std::max (pk, std::abs (v));
+            ok &= check ("groove: plays and doesn't clip", pk > 0.1f && pk < 1.0f ? 1.0 : 0.0, 1.0, 0.0);
+            ok &= check ("groove: rock bar has kick on 1 and 3", (Metronome::voicesAt (Metronome::rock, 0) & (1 << Metronome::kick)) != 0
+                                                                 && (Metronome::voicesAt (Metronome::rock, 8) & (1 << Metronome::kick)) != 0 ? 1.0 : 0.0, 1.0, 0.0);
+        }
+
+        {
+            // silent when off and when stopped
+            TapeEngine e;
+            e.metronome.bpm = 120.0;
+            e.play();
+            std::vector<float> out;
+            double ph = 0.0;
+            run (e, 1.2, 0.0, ph, &out);
+            e.stop();
+            e.metronome.enabled = true;
+            run (e, 0.5, 0.0, ph);            // let the motor stop
+            std::vector<float> stopped;
+            run (e, 1.2, 0.0, ph, &stopped);
+            float pk = 0.0f;
+            for (float v : out) pk = std::max (pk, std::abs (v));
+            for (float v : stopped) pk = std::max (pk, std::abs (v));
+            ok &= check ("click: silent when off or stopped", pk, 0.0, 1.0e-6);
+        }
+
+        {
+            // Overdub to the click through a 1700-sample loopback with the trim set: what lands on
+            // tape sits on the beat, the same as playing along to the tape would. The click itself
+            // is never written to tape.
+            const double delay = 1700.0;
+            TapeEngine e;
+            e.metronome.enabled = true;
+            e.metronome.bpm = 120.0;
+            e.track (1).inputChannel = 1;
+            e.track (1).armed = true;
+            e.track (0).armed = true;   // armed on a silent input: must stay silent
+            e.userLatencyMs = delay / fs * 1000.0;
+            e.toggleRecord();
+            e.play();
+
+            std::vector<float> history, l (block), r (block), in0 (block, 0.0f), in1 (block);
+            for (int b = 0; b < (int) (2.4 * fs) / block; ++b)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const auto idx = (int64_t) history.size() + i - (int64_t) delay;
+                    in1[(size_t) i] = idx >= 0 && idx < (int64_t) history.size() ? history[(size_t) idx] : 0.0f;
+                }
+                const float* ins[] = { in0.data(), in1.data() };
+                float* outs[] = { l.data(), r.data() };
+                e.audioDeviceIOCallbackWithContext (ins, 2, outs, 2, block, ctx);
+                history.insert (history.end(), l.begin(), l.end());
+            }
+            e.stop();
+
+            // where the detector puts a click relative to its beat (it trips a few samples into the attack)
+            Metronome ref;
+            ref.enabled = true;
+            ref.bpm = 120.0;
+            std::vector<float> refOut;
+            for (int i = 0; i < (int) (1.2 * fs); ++i)
+                refOut.push_back (ref.next ((double) i, fs, true));
+            const double shapeOffset = onsetsIn (refOut)[1] - 0.5;
+
+            std::vector<float> onTape (e.trackData (1, 0), e.trackData (1, 0) + (int64_t) (2.2 * fs));
+            const auto t = onsetsIn (onTape);
+            double worst = 0.0;
+            for (size_t k = 1; k < t.size(); ++k)   // beat 1 goes by while the motor spins up
+            {
+                const double sinceBeat = t[k] - shapeOffset;
+                worst = std::max (worst, std::abs (sinceBeat - 0.5 * std::round (sinceBeat / 0.5)) * fs);
+            }
+            ok &= check ("click: overdub lands on the beat (samples)", t.size() >= 4 ? worst : 99.0, 0.0, 2.0);
+
+            float leaked = 0.0f;
+            for (int i = 0; i < (int) (2.2 * fs); ++i)
+                leaked = std::max (leaked, std::abs (e.trackData (0, 0)[i]));
+            ok &= check ("click: never recorded on an armed track", leaked, 0.0, 1.0e-6);
+        }
+    }
+
+
+    // ---- Channel EQ and compressor ----
+    {
+        auto toneGainDb = [] (ChannelSettings settings, double hz, float amp = 0.1f)
+        {
+            ChannelDsp d;
+            d.prepare (fs);
+            d.setSettings (settings, true);
+            double in = 0.0, out = 0.0;
+            for (int i = 0; i < (int) fs; ++i)
+            {
+                const auto x = (float) (amp * std::sin (juce::MathConstants<double>::twoPi * hz * i / fs));
+                float l = x, r = x;
+                d.process (l, r);
+                if (i > (int) (0.5 * fs)) { in += (double) x * x; out += (double) l * l; }
+            }
+            return 10.0 * std::log10 (out / in);
+        };
+
+        ChannelSettings flat;
+        {
+            ChannelDsp d;
+            d.prepare (fs);
+            d.setSettings (flat, true);
+            juce::Random rng (3);
+            bool same = d.isBypassed();
+            for (int i = 0; i < 1000 && same; ++i)
+            {
+                const float x = rng.nextFloat() - 0.5f;
+                float l = x, r = x;
+                d.process (l, r);
+                same = l == x && r == x;   // NOLINT: bit-exact on purpose
+            }
+            ok &= check ("eq: neutral settings leave the sound untouched", same ? 1.0 : 0.0, 1.0, 0.0);
+        }
+
+        ChannelSettings s = flat;
+        s.loDb = 10.0f;
+        ok &= check ("eq: LO +10 boosts 30 Hz (dB)", toneGainDb (s, 30.0), 10.0, 0.8);
+        ok &= check ("eq: LO +10 leaves 3 kHz alone (dB)", toneGainDb (s, 3000.0), 0.0, 0.3);
+        s = flat;
+        s.hiDb = -10.0f;
+        ok &= check ("eq: HI -10 cuts 20 kHz (dB)", toneGainDb (s, 20000.0), -10.0, 1.0);
+        ok &= check ("eq: HI -10 leaves 300 Hz alone (dB)", toneGainDb (s, 300.0), 0.0, 0.3);
+        s = flat;
+        s.midDb = 12.0f;
+        s.midHz = 1500.0f;
+        ok &= check ("eq: MID +12 at 1.5 kHz (dB)", toneGainDb (s, 1500.0), 12.0, 0.2);
+        ok &= check ("eq: MID leaves 100 Hz nearly alone (dB)", toneGainDb (s, 100.0), 0.0, 1.0);
+
+        s = flat;
+        s.comp = 1.0f;
+        const double loud = toneGainDb (s, 440.0, 0.7f), quiet = toneGainDb (s, 440.0, 0.0316f);
+        // 27 dB apart going in; with the comp all the way up they come out much closer
+        ok &= check ("comp: squeezes a 27 dB difference (dB apart)", 27.0 + loud - quiet, 10.0, 4.0);
+        ok &= check ("comp: quiet parts come up with the makeup (dB)", quiet, 12.5, 1.0);
+    }
+
+    {
+        // in the engine: playback through the EQ, tape untouched, meters and output follow it
+        auto playTone = [&] (float midDb)
+        {
+            TapeEngine e;
+            auto* d = e.trackData (0, 0);
+            for (int i = 0; i < (int) (3 * fs); ++i)
+                d[i] = 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / fs);
+            e.setTrackExtent (0, (int64_t) (3 * fs));
+            e.track (0).eqMid = midDb;
+            e.track (0).eqMidHz = 1000.0f;
+            e.play();
+            std::vector<float> out;
+            double ph = 0.0;
+            run (e, 2.0, 0.0, ph, &out);
+            double sum = 0.0;
+            for (size_t i = out.size() / 2; i < out.size(); ++i) sum += (double) out[i] * out[i];
+            const bool tapeKept = std::abs (d[48000] - 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0)) < 1.0e-6f;
+            return std::pair { 10.0 * std::log10 (sum / (double) (out.size() / 2)), tapeKept };
+        };
+        const auto [flatDb, kept1] = playTone (0.0f);
+        const auto [boostDb, kept2] = playTone (12.0f);
+        ok &= check ("eq: playback MID +12 is 12 dB louder", boostDb - flatDb, 12.0, 0.3);
+        ok &= check ("eq: the tape itself is untouched", kept1 && kept2 ? 1.0 : 0.0, 1.0, 0.0);
+    }
+
+    {
+        // stems: through EQ, at fader level and pan, always stereo
+        TapeEngine e;
+        auto* d = e.trackData (0, 0);
+        for (int i = 0; i < (int) fs; ++i)
+            d[i] = 0.25f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / fs);
+        e.setTrackExtent (0, (int64_t) fs);
+        e.track (0).level = 0.5f;
+        e.track (0).pan = -1.0f;            // hard left
+        e.track (0).eqMid = 6.0f;
+        e.track (0).eqMidHz = 1000.0f;
+
+        auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ps-stem-test");
+        folder.deleteRecursively();
+        const auto result = e.exportStems (folder, false);
+        auto files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        ok &= check ("stems: exported", result.wasOk() && files.size() == 1 ? 1.0 : 0.0, 1.0, 0.0);
+        if (files.size() == 1)
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (files[0]));
+            juce::AudioBuffer<float> b (2, (int) reader->lengthInSamples);
+            reader->read (&b, 0, b.getNumSamples(), 0, true, true);
+            ok &= check ("stems: mono track comes out stereo", (double) reader->numChannels, 2.0, 0.0);
+            // 0.25 * +6 dB * level 0.5 = 0.249 on the left, nothing on the right
+            ok &= check ("stems: EQ and fader level applied", b.getMagnitude (0, 24000, 24000), 0.25 * std::pow (10.0, 6.0 / 20.0) * 0.5, 0.005);
+            ok &= check ("stems: pan applied", b.getMagnitude (1, 24000, 24000), 0.0, 1.0e-4);
+        }
+        folder.deleteRecursively();
     }
 
     std::printf (ok ? "\nAll engine checks passed.\n" : "\nSOME CHECKS FAILED.\n");

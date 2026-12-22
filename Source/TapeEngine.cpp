@@ -28,6 +28,26 @@ TapeEngine::TapeEngine()
     for (auto& t : tape)
         for (auto& ch : t)
             ch = static_cast<float*> (std::calloc ((size_t) tapeLength, sizeof (float)));
+
+    for (auto& d : channelDsp)
+        d.prepare (48000.0);   // until a device says otherwise
+}
+
+void TapeEngine::panGains (float pan, bool stereo, float& gainL, float& gainR) noexcept
+{
+    if (stereo)
+    {
+        // balance: attenuate the opposite side only
+        gainL = pan > 0.0f ? 1.0f - pan : 1.0f;
+        gainR = pan < 0.0f ? 1.0f + pan : 1.0f;
+    }
+    else
+    {
+        // constant-power pan
+        const float angle = (pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+        gainL = std::cos (angle);
+        gainR = std::sin (angle);
+    }
 }
 
 TapeEngine::~TapeEngine()
@@ -237,6 +257,11 @@ void TapeEngine::resetMixer()
         tr.stereo = false;
         tr.level = 0.8f;
         tr.pan = 0.0f;
+        tr.eqLo = 0.0f;
+        tr.eqMid = 0.0f;
+        tr.eqMidHz = 1000.0f;
+        tr.eqHi = 0.0f;
+        tr.comp = 0.0f;
     }
     for (int t = 0; t < numTracks; ++t)
         tracks[(size_t) t].inputChannel = t;
@@ -263,6 +288,9 @@ void TapeEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     audioRunning = true;
     deviceRate = device->getCurrentSampleRate();
     deviceLatencySamples = (double) (device->getInputLatencyInSamples() + device->getOutputLatencyInSamples());
+    metronome.prepare (device->getCurrentSampleRate());
+    for (auto& d : channelDsp)
+        d.prepare (device->getCurrentSampleRate());
 }
 
 void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn,
@@ -384,20 +412,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         s.src[0] = inputPtr (ch);
         s.src[1] = s.stereo ? (inputPtr (ch + 1) != nullptr ? inputPtr (ch + 1) : s.src[0]) : nullptr;
 
-        const float pan = tr.pan.load();
-        if (s.stereo)
-        {
-            // balance: attenuate the opposite side only
-            s.gL = pan > 0.0f ? 1.0f - pan : 1.0f;
-            s.gR = pan < 0.0f ? 1.0f + pan : 1.0f;
-        }
-        else
-        {
-            // constant-power pan
-            const float angle = (pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
-            s.gL = std::cos (angle);
-            s.gR = std::sin (angle);
-        }
+        panGains (tr.pan.load(), s.stereo, s.gL, s.gR);
+        channelDsp[(size_t) t].setSettings (tr.settings());
     }
 
     float outPk[2] { 0.0f, 0.0f };
@@ -415,7 +431,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         // instead of holding the sample under the head (a DC offset that thumps on any glitch).
         const float tapeOutTarget = (float) std::min (1.0, std::abs (curSpeed) / 0.1);
         tapeOut += (tapeOutTarget - tapeOut) * tapeOutCoef;
-        const float shuttleGain = (std::abs (curSpeed) > 1.5 ? 0.25f : 1.0f) * tapeOut;
+        // fast winding is turned down; anything up to the top of the varispeed range plays at full level
+        const float shuttleGain = (std::abs (curSpeed) > 1.0 + maxVarispeed + 0.5 ? 0.25f : 1.0f) * tapeOut;
 
         float x[numTracks][2];
         float busL = 0.0f, busR = 0.0f;
@@ -444,6 +461,14 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
             {
                 tapeL = readTape (d[0]) * shuttleGain;
                 tapeR = s.stereo ? readTape (d[1]) * shuttleGain : tapeL;
+
+                // the channel's EQ and compressor act on playback only: what's on tape stays as recorded
+                if (auto& dsp = channelDsp[(size_t) t]; ! dsp.isBypassed())
+                {
+                    dsp.process (tapeL, tapeR);
+                    if (! s.stereo)
+                        tapeR = tapeL;
+                }
             }
             const float inL = s.armed ? x[t][0] : 0.0f;
             const float inR = s.armed ? (s.stereo ? x[t][1] : x[t][0]) : 0.0f;
@@ -459,6 +484,14 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
                 busL += monL * s.lvl * s.gL;
                 busR += monR * s.lvl * s.gR;
             }
+        }
+
+        // ---- metronome: plays at the tape position being heard, so overdubs line up with it
+        // exactly as they do with the tape ----
+        if (const float clickOut = metronome.next (pos, tapeRate, m == Mode::playing && curSpeed > 0.5); clickOut != 0.0f)
+        {
+            busL += clickOut;
+            busR += clickOut;
         }
 
         // ---- record: write the input where the tape was one round trip ago ----
@@ -615,6 +648,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         }
         updatePeak (tr.peak[0], s.peak[0]);
         updatePeak (tr.peak[1], s.peak[1]);
+        tr.gainReduction = channelDsp[(size_t) t].getGainReductionDb();
     }
 }
 
@@ -638,16 +672,25 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
     juce::AudioBuffer<float> buffer (2, chunk);
     int written = 0;
 
+    // Each stem is the track as it sounds in the mix: through its EQ and compressor, at its fader
+    // level and pan (so every stem is stereo, and the stems add up to the mix before MASTER).
     for (int t = 0; t < numTracks; ++t)
     {
         if (! trackHasAudio (t))
             continue;
 
-        const int numCh = tracks[(size_t) t].stereo ? 2 : 1;
+        const auto& tr = tracks[(size_t) t];
+        const bool stereo = tr.stereo.load();
+        const float level = tr.level.load();
+        float gainL = 1.0f, gainR = 1.0f;
+        panGains (tr.pan.load(), stereo, gainL, gainR);
+        ChannelDsp dsp;
+        dsp.prepare (tapeRate);
+        dsp.setSettings (tr.settings(), true);
+
         const auto name = juce::File::createLegalFileName (trackNames[t].trim());
         auto file = folder.getChildFile ("PorterStudio " + stamp + " - " + juce::String (t + 1) + " "
-                                         + (name.isNotEmpty() ? name : "Track " + juce::String (t + 1))
-                                         + (numCh == 2 ? " (stereo)" : "") + ".wav");
+                                         + (name.isNotEmpty() ? name : "Track " + juce::String (t + 1)) + ".wav");
         std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
 
         if (static_cast<juce::FileOutputStream*> (stream.get())->failedToOpen())
@@ -655,24 +698,29 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
 
         auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
                                                        .withSampleRate (tapeRate)
-                                                       .withNumChannels (numCh)
+                                                       .withNumChannels (2)
                                                        .withBitsPerSample (24));
         if (writer == nullptr)
             return juce::Result::fail ("Couldn't create a WAV writer.");
 
+        const float* left = tape[(size_t) t][0];
+        const float* right = stereo ? tape[(size_t) t][1] : left;
         for (int64_t start = 0; start < outLength; start += chunk)
         {
             const int n = (int) std::min<int64_t> (chunk, outLength - start);
-
-            for (int c = 0; c < numCh; ++c)
+            auto* wl = buffer.getWritePointer (0);
+            auto* wr = buffer.getWritePointer (1);
+            for (int i = 0; i < n; ++i)
             {
-                const float* d = tape[(size_t) t][(size_t) c];
-                auto* w = buffer.getWritePointer (c);
-                for (int i = 0; i < n; ++i)
-                    w[i] = speed == 1.0 ? d[start + i] : readHermite (d, (double) (start + i) * speed);
+                const auto at = (double) (start + i) * speed;
+                float l = speed == 1.0 ? left[start + i] : readHermite (left, at);
+                float r = speed == 1.0 ? right[start + i] : readHermite (right, at);
+                dsp.process (l, r);
+                wl[i] = l * level * gainL;
+                wr[i] = (stereo ? r : l) * level * gainR;
             }
 
-            juce::AudioBuffer<float> view (buffer.getArrayOfWritePointers(), numCh, n);
+            juce::AudioBuffer<float> view (buffer.getArrayOfWritePointers(), 2, n);
             writer->writeFromAudioSampleBuffer (view, 0, n);
         }
         ++written;
