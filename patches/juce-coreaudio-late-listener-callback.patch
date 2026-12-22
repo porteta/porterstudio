@@ -1,0 +1,99 @@
+diff --git a/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp b/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
+index ede3c22..f3f0e52 100644
+--- a/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
++++ b/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
+@@ -352,13 +352,25 @@ public:
+                       PropertyScope scope,
+                       Callback callbackIn)
+         : objectId (objectIdIn),
+-          address (selector, scope, kAudioObjectPropertyElementWildcard),
+-          callback (std::move (callbackIn))
++          address (selector, scope, kAudioObjectPropertyElementWildcard)
+     {
+         if (objectId == kAudioObjectUnknown)
+             return;
+ 
+-        AudioObjectAddPropertyListener (objectId, address.get(), &listenerCallback, this);
++        // CoreAudio may still deliver a notification after AudioObjectRemovePropertyListener has
++        // returned (e.g. while a device is disappearing), so the client data is an id looked up
++        // in a registry rather than a pointer to this object. A late notification finds nothing,
++        // or finds the entry marked dead, and does nothing.
++        entry = std::make_shared<Entry>();
++        entry->callback = std::move (callbackIn);
++        id = ++nextId();
++
++        {
++            const std::scoped_lock lock { registryMutex() };
++            registry()[id] = entry;
++        }
++
++        AudioObjectAddPropertyListener (objectId, address.get(), &listenerCallback, reinterpret_cast<void*> (id));
+     }
+ 
+     ~PropertyListener()
+@@ -366,27 +378,60 @@ public:
+         if (objectId == kAudioObjectUnknown)
+             return;
+ 
+-        AudioObjectRemovePropertyListener (objectId, address.get(), &listenerCallback, this);
++        AudioObjectRemovePropertyListener (objectId, address.get(), &listenerCallback, reinterpret_cast<void*> (id));
++
++        {
++            const std::scoped_lock lock { registryMutex() };
++            registry().erase (id);
++        }
++
++        // waits for a callback that's already running to finish, then stops any later ones
++        const std::scoped_lock lock { entry->mutex };
++        entry->alive = false;
++        entry->callback = nullptr;
+     }
+ 
+ private:
++    struct Entry
++    {
++        std::recursive_mutex mutex;
++        Callback callback;
++        bool alive = true;
++    };
++
++    static std::mutex& registryMutex()                                       { static std::mutex m; return m; }
++    static std::unordered_map<uintptr_t, std::shared_ptr<Entry>>& registry() { static std::unordered_map<uintptr_t, std::shared_ptr<Entry>> r; return r; }
++    static std::atomic<uintptr_t>& nextId()                                  { static std::atomic<uintptr_t> n { 0 }; return n; }
++
+     static OSStatus listenerCallback (AudioObjectID,
+                                       UInt32 numberOfAddresses,
+                                       const AudioObjectPropertyAddress*,
+                                       void* inClientData)
+     {
+-        for (UInt32 i = 0; i < numberOfAddresses; ++i)
++        std::shared_ptr<Entry> e;
++
+         {
+-            auto* listener = static_cast<PropertyListener*> (inClientData);
+-            NullCheckedInvocation::invoke (listener->callback);
++            const std::scoped_lock lock { registryMutex() };
++            const auto it = registry().find (reinterpret_cast<uintptr_t> (inClientData));
++
++            if (it == registry().end())
++                return noErr;
++
++            e = it->second;
+         }
+ 
++        const std::scoped_lock lock { e->mutex };
++
++        for (UInt32 i = 0; i < numberOfAddresses && e->alive; ++i)
++            NullCheckedInvocation::invoke (e->callback);
++
+         return noErr;
+     }
+ 
+     AudioObjectID objectId{};
+     PropertyAddress address;
+-    Callback callback{};
++    uintptr_t id{};
++    std::shared_ptr<Entry> entry;
+ 
+     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PropertyListener)
+     JUCE_DECLARE_NON_MOVEABLE (PropertyListener)

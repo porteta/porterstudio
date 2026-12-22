@@ -16,6 +16,7 @@ public:
         juce::String name;
         juce::Time created, modified;
         double lengthSeconds = 0.0;
+        bool flipped = false;   // turned over (see TapeEngine::flipTape)
     };
 
     // Settings that belong to a tape but live in the UI rather than the engine.

@@ -1256,6 +1256,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     opts.folderName = "PorterStudio";
     settingsFile = std::make_unique<juce::PropertiesFile> (opts);
 
+    rack.onFlip      = [this] { requestFlip(); };
     rack.onLoad      = [this] (const juce::File& f) { switchToTape (f); };
     rack.onNew       = [this] { newTape(); };
     rack.onRename    = [this] (const juce::File& f) { renameTape (f); };
@@ -1332,6 +1333,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     recButton.onClick  = [this] { engine.toggleRecord(); };
     rtz.onClick        = [this] { engine.returnToZero(); };
     zero.onClick       = [this] { engine.setZeroHere(); };
+
     settings.onClick   = [this] { showAudioSettings(); };
     exportButton.onClick = [this] { exportStems(); };
 
@@ -1648,6 +1650,12 @@ void MainComponent::timerCallback()
     if (! tempo.isBeingEdited())
         tempo.setBpm (engine.metronome.bpm.load());
     sosButton.setToggleState (engine.soundOnSound.load(), juce::dontSendNotification);
+    if (flipPending && engine.isFullyStopped())
+    {
+        flipPending = false;
+        engine.flipTape();
+    }
+    rack.setLoadedFlipped (engine.isFlipped() != flipPending);
     keepKnob.setAlpha (engine.soundOnSound.load() ? 1.0f : 0.5f);
     analyser.update();
     loopIndicator.refresh();
@@ -1663,6 +1671,19 @@ void MainComponent::timerCallback()
 
     for (auto* s : strips)
         s->refresh();
+}
+
+void MainComponent::requestFlip()
+{
+    if (engine.isFullyStopped() && ! flipPending)
+    {
+        engine.flipTape();
+        timerCallback();
+        return;
+    }
+    flipPending = ! flipPending;   // pressing again before it stops cancels
+    if (flipPending)
+        engine.stop();
 }
 
 bool MainComponent::keyPressed (const juce::KeyPress& key)
@@ -1694,6 +1715,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 'c' || c == 'C')                    { engine.metronome.enabled = ! engine.metronome.enabled.load(); return true; }
     if (c == 't' || c == 'T')                    { tapTempo(); return true; }
     if (c == 's' || c == 'S')                    { engine.soundOnSound = ! engine.soundOnSound.load(); return true; }
+    if (c == 'v' || c == 'V')                    { requestFlip(); return true; }
     if (c >= '1' && c < '1' + TapeEngine::numTracks)
     {
         auto& tr = engine.track (c - '1');

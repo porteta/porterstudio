@@ -271,6 +271,8 @@ private:
                      recButton { "REC" }, rtz { "RTZ" }, zero { "ZERO" },
                      settings { "Audio Settings" }, exportButton { "Export Stems" },
                      loopInButton { "LOOP IN" }, loopOutButton { "LOOP OUT" }, loopButton { "LOOP" }, sosButton { "S-O-S" };
+    bool flipPending = false;   // REVERSE pressed while the tape was moving: flip once it stops
+    void requestFlip();
     juce::Slider keepKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Label keepLabel { {}, "KEEP" };
     juce::ToggleButton exportVarispeed { "Export at current pitch" };

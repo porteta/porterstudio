@@ -254,6 +254,7 @@ int main()
         a.track (5).muted = true;
         a.track (6).soloed = true;
         a.track (6).gainDb = -4.5f;
+        a.setFlipStateDirect (true, 12345.0);
         a.setVarispeed (0.05);
         a.setLoopEnabled (true);
         a.soundOnSound = true;
@@ -283,6 +284,8 @@ int main()
         ok &= check ("track 6 muted", b.track (5).muted.load() ? 1 : 0, 1, 0);
         ok &= check ("track 7 soloed", b.track (6).soloed.load() ? 1 : 0, 1, 0);
         ok &= check ("track 7 gain", b.track (6).gainDb.load(), -4.5, 1e-6);
+        ok &= check ("flipped", b.isFlipped() ? 1 : 0, 1, 0);
+        ok &= check ("click origin", b.getClickOrigin(), 12345.0, 1e-9);
         ok &= check ("varispeed", b.getVarispeed(), 0.05, 1e-9);
         ok &= check ("keep", b.overdubKeep.load(), 0.7, 1e-6);
         ok &= check ("track 3 name restored", ui2.trackNames[2] == "Bass DI" ? 1 : 0, 1, 0);
@@ -822,6 +825,78 @@ int main()
         ok &= check ("solo: the other is silent", s1, 0.0, 1.0e-4);
         ok &= check ("solo: beats mute", m1 / n1, 1.0, 0.01);
         ok &= check ("solo: ... and silences the rest", m2, 0.0, 1.0e-4);
+    }
+
+    {
+        // REVERSE: flip the tape, record, flip back. Track 1 holds 500 Hz for the first second and
+        // 1500 Hz for the next, so flipped it plays 1500 Hz first.
+        TapeEngine e;
+        auto* d = e.trackData (0, 0);
+        const int n = (int) (2 * fs);
+        for (int i = 0; i < n; ++i)
+            d[i] = 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * (i < n / 2 ? 500.0 : 1500.0) * i / fs);
+        e.setTrackExtent (0, n - 1);
+        std::vector<float> original (d, d + n);
+        e.setLoopPoints ((int64_t) (0.25 * fs), (int64_t) (0.5 * fs));
+        e.metronome.bpm = 100.0;   // 0.6 s beats: 2 s isn't a whole number of them
+
+        ok &= check ("reverse: flips while stopped", e.flipTape() ? 1.0 : 0.0, 1.0, 0.0);
+        ok &= check ("reverse: is flipped", e.isFlipped() ? 1.0 : 0.0, 1.0, 0.0);
+        ok &= check ("reverse: loop in mirrored (s)", (double) e.getLoopInSample() / fs, 1.5, 1e-4);
+        ok &= check ("reverse: loop out mirrored (s)", (double) e.getLoopOutSample() / fs, 1.75, 1e-4);
+        ok &= check ("reverse: head of tape stays the zero", e.getZeroSamples(), 0.0, 0.0);
+        ok &= check ("reverse: click grid mirrored (s)", e.getClickOrigin() / fs, 2.0, 1e-4);
+
+        double ph = 0.0;
+        e.returnToZero();
+        run (e, 0.5, 0.0, ph);
+        {
+            std::vector<float> out;
+            e.play();
+            run (e, 1.8, 0.0, ph, &out);
+            e.stop();
+            run (e, 0.5, 0.0, ph);
+            ok &= check ("reverse: flipped tape plays the end first (Hz)", measureHz (out, 0.6, 0.95), 1500.0, 3.0);
+            ok &= check ("reverse: ... then the start (Hz)", measureHz (out, 1.3, 1.7), 500.0, 3.0);
+        }
+
+        // record 1 kHz on track 2 over the first half of the flipped tape
+        e.returnToZero();
+        run (e, 0.5, 0.0, ph);
+        e.track (1).armed = true;
+        e.toggleRecord();
+        run (e, 0.9, 1000.0, ph);
+        e.stop();
+        run (e, 0.5, 0.0, ph);
+        e.track (1).armed = false;
+
+        ok &= check ("reverse: flips back", e.flipTape() ? 1.0 : 0.0, 1.0, 0.0);
+        ok &= check ("reverse: not flipped any more", e.isFlipped() ? 1.0 : 0.0, 0.0, 0.0);
+        bool same = true;
+        for (int i = 0; i < n && same; ++i)
+            same = e.trackData (0, 0)[i] == original[(size_t) i];   // NOLINT: bit-exact on purpose
+        ok &= check ("reverse: the original part is exactly back", same ? 1.0 : 0.0, 1.0, 0.0);
+        ok &= check ("reverse: loop back where it was (s)", (double) e.getLoopInSample() / fs, 0.25, 1e-4);
+        ok &= check ("reverse: click grid back where it was", e.getClickOrigin(), 0.0, 1e-6);
+
+        // the new part now sits in the second half, under the 1500 Hz section
+        auto energy = [&] (double from, double to)
+        {
+            double sum = 0.0;
+            for (int i = (int) (from * fs); i < (int) (to * fs); ++i) sum += (double) e.trackData (1, 0)[i] * e.trackData (1, 0)[i];
+            return sum;
+        };
+        ok &= check ("reverse: new part is silent in the first half", energy (0.0, 1.0), 0.0, 1e-6);
+        ok &= check ("reverse: ... and there in the second (rms)", std::sqrt (energy (1.2, 1.9) / (0.7 * fs)), 0.5 / std::sqrt (2.0), 0.02);
+
+        // a backward recording of a sine is a sine: check it plays in the second half, against the original
+        std::vector<float> out;
+        e.setLoopEnabled (false);
+        e.returnToZero();
+        run (e, 0.5, 0.0, ph);
+        e.play();
+        run (e, 2.0, 0.0, ph, &out);
+        ok &= check ("reverse: together, first half is just the part (Hz)", measureHz (out, 0.6, 0.95), 500.0, 3.0);
     }
 
     // ---- Channel EQ and compressor ----

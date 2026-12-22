@@ -124,6 +124,15 @@ public:
 
     bool eraseTrack (int index);   // only while stopped
 
+    // Flip the tape over, like turning a cassette: every track now plays backwards. Record on the
+    // flipped tape, flip it back, and what you recorded plays backwards over the rest. The flip
+    // mirrors the recorded part of the tape, so the tracks stay in step, and the playhead, loop
+    // points, counter zero and click grid are mirrored with it. Only while stopped.
+    bool flipTape();
+    bool isFlipped() const                  { return flipped.load(); }
+    double getClickOrigin() const           { return clickOrigin.load(); }
+    void setFlipStateDirect (bool isFlipped, double origin) { flipped = isFlipped; clickOrigin = origin; }   // swap only
+
     // ---- Tape swapping / persistence (message thread) ----
     // beginSwap() silences the engine and waits for the audio thread to let go of the tape;
     // everything between beginSwap() and endSwap() may touch the buffers and transport directly.
@@ -172,6 +181,8 @@ private:
     std::atomic<int> loopPasses { 0 };
     std::atomic<double> locateRequest { -1.0 };
     std::atomic<bool> loopEdited { false };
+    std::atomic<bool> flipped { false };
+    std::atomic<double> clickOrigin { 0.0 };   // tape position of the click's bar 1
     std::atomic<bool> swapping { false }, audioRunning { false };
     std::atomic<uint32_t> callbackCount { 0 };
 

@@ -1,4 +1,5 @@
 #include "TapeEngine.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cmath>
 
@@ -188,6 +189,46 @@ bool TapeEngine::eraseTrack (int index)
     for (auto& t : tracks)
         hw = std::max (hw, t.extent.load());
     highWater = hw;
+    return true;
+}
+
+bool TapeEngine::flipTape()
+{
+    if (! isFullyStopped())
+        return false;
+
+    beginSwap();
+
+    // Mirror around the end of what's recorded: sample i goes to span - 1 - i. Flipping twice is
+    // the identity unless something was recorded past the end in between, which then just moves
+    // everything along together.
+    const int64_t span = std::min (tapeLength - 4, highWater.load() + 1);
+    for (int t = 0; t < numTracks; ++t)
+    {
+        auto& tr = tracks[(size_t) t];
+        if (tr.extent.load() <= 0 || span <= 1)
+            continue;
+        for (auto* ch : tape[(size_t) t])
+            std::reverse (ch, ch + span);
+        tr.extent = span - 1;
+        ++tr.audioGeneration;
+    }
+    if (span > 1)
+        highWater = span - 1;
+
+    const auto mirror = [span] (double p) { return (double) span - p; };
+    const auto mirrorSample = [&] (int64_t s) { return s < 0 ? s : juce::jlimit<int64_t> (0, tapeLength - 4, span - s); };
+    const auto oldIn = loopIn.load(), oldOut = loopOut.load();
+    const double z = zeroPos.load();
+    setTransportDirect (mirror (pos),
+                        z == 0.0 ? 0.0 : juce::jlimit (0.0, (double) (tapeLength - 4), mirror (z)),   // NOLINT: the head of the tape stays the head
+                        mirrorSample (oldOut), mirrorSample (oldIn));
+    clickOrigin = mirror (clickOrigin.load());
+    flipped = ! flipped.load();
+    for (auto& tr : tracks)
+        tr.recGain = 0.0f;
+
+    endSwap();
     return true;
 }
 
@@ -505,7 +546,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
 
         // ---- metronome: plays at the tape position being heard, so overdubs line up with it
         // exactly as they do with the tape ----
-        if (const float clickOut = metronome.next (pos, tapeRate, m == Mode::playing && curSpeed > 0.5); clickOut != 0.0f)
+        if (const float clickOut = metronome.next (pos - clickOrigin.load (std::memory_order_relaxed), tapeRate, m == Mode::playing && curSpeed > 0.5); clickOut != 0.0f)
         {
             busL += clickOut;
             busR += clickOut;

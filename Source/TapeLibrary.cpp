@@ -46,6 +46,7 @@ TapeLibrary::TapeInfo TapeLibrary::readInfo (const juce::File& folder)
     info.created = juce::Time ((juce::int64) getOr (json, "created", folder.getCreationTime().toMilliseconds()));
     info.modified = juce::Time ((juce::int64) getOr (json, "modified", info.created.toMilliseconds()));
     info.lengthSeconds = (double) getOr (json, "lengthSeconds", 0.0);
+    info.flipped = (bool) getOr (json, "flipped", false);
     return info;
 }
 
@@ -134,6 +135,8 @@ juce::var TapeLibrary::buildSettings (TapeEngine& e, const UiState& ui) const
     obj->setProperty ("loopEnabled", e.isLoopEnabled());
     obj->setProperty ("soundOnSound", e.soundOnSound.load());
     obj->setProperty ("keep", e.overdubKeep.load());
+    obj->setProperty ("flipped", e.isFlipped());
+    obj->setProperty ("clickOrigin", e.getClickOrigin());
 
     auto* click = new juce::DynamicObject();
     click->setProperty ("on", e.metronome.enabled.load());
@@ -306,6 +309,7 @@ juce::Result TapeLibrary::load (TapeEngine& e, const juce::File& folder, UiState
     e.setLoopEnabled ((bool) getOr (json, "loopEnabled", false));
     e.soundOnSound = (bool) getOr (json, "soundOnSound", false);
     e.overdubKeep = (float) (double) getOr (json, "keep", 1.0);
+    e.setFlipStateDirect ((bool) getOr (json, "flipped", false), (double) getOr (json, "clickOrigin", 0.0));
 
     const auto click = json["click"];
     e.metronome.enabled = (bool) getOr (click, "on", false);

@@ -1,6 +1,25 @@
 cmake_minimum_required(VERSION 3.22)
 project(PorterStudio VERSION 0.2.0)
 
+# Local fixes to JUCE, applied to the submodule if they aren't already:
+# - CoreAudio could act on a device after it was gone when an output (e.g. Bluetooth
+#   headphones) disconnected, and crash.
+foreach(patch IN ITEMS juce-coreaudio-late-listener-callback.patch)
+    set(patch_file "${CMAKE_CURRENT_SOURCE_DIR}/patches/${patch}")
+    execute_process(COMMAND git apply --reverse --check "${patch_file}"
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/JUCE"
+                    RESULT_VARIABLE already_applied OUTPUT_QUIET ERROR_QUIET)
+    if(NOT already_applied EQUAL 0)
+        execute_process(COMMAND git apply "${patch_file}"
+                        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/JUCE"
+                        RESULT_VARIABLE apply_result)
+        if(NOT apply_result EQUAL 0)
+            message(FATAL_ERROR "Couldn't apply patches/${patch} to JUCE")
+        endif()
+        message(STATUS "Applied patches/${patch} to JUCE")
+    endif()
+endforeach()
+
 add_subdirectory(JUCE)
 
 juce_add_gui_app(PorterStudio
