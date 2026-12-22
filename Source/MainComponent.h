@@ -58,6 +58,38 @@ public:
     void mouseUp (const juce::MouseEvent& e) override   { if (! e.mods.isPopupMenu() || ! onMenu) juce::Slider::mouseUp (e); }
 };
 
+// Audio Settings' "Input corrections": a row per enabled input of the interface, each with an
+// extra delay and a polarity flip, for gear between a source and the interface (a digital pedal
+// on a submixer, say). Any track recording from a corrected input gets the correction.
+class InputCorrections : public juce::Component, private juce::ChangeListener
+{
+public:
+    InputCorrections (juce::AudioDeviceManager&, TapeEngine&, std::function<void()> changed);
+    ~InputCorrections() override;
+    void resized() override;
+    void paint (juce::Graphics&) override;
+
+private:
+    struct Row : public juce::Component
+    {
+        juce::Label name;
+        juce::Slider delay { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+        juce::ToggleButton flip { "Flip" };
+        void resized() override;
+    };
+
+    juce::AudioDeviceManager& deviceManager;
+    TapeEngine& engine;
+    std::function<void()> changed;
+    juce::Label heading, help;
+    juce::Viewport viewport;
+    juce::Component list;
+    juce::OwnedArray<Row> rows;
+
+    void rebuild();
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+};
+
 class ChannelStrip : public juce::Component
 {
 public:
@@ -243,6 +275,8 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void updateInputNames();
+    void loadInputOverrides();   // for the current interface
+    void saveInputOverrides();
     void showAudioSettings();
     void showCalibration();
     juce::String latencyKeyPrefix() const;   // "latency <device> @ "

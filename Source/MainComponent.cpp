@@ -1128,6 +1128,24 @@ void ChannelStrip::rebuildInputMenu()
         return;
     }
 
+    // an input with a correction (set in Audio Settings) says so: "+6.94 ms" and/or "flipped"
+    const auto overrideText = [this] (int ch)
+    {
+        if (ch < 0 || ch >= TapeEngine::maxInputs)
+            return juce::String();
+        const float ms = engine.inputDelayMs[(size_t) ch].load();
+        juce::StringArray parts;
+        if (std::abs (ms) >= 0.005f)
+            parts.add ((ms > 0 ? "+" : "") + juce::String (ms, 2) + " ms");
+        if (engine.inputFlip[(size_t) ch].load())
+            parts.add ("flipped");
+        return parts.joinIntoString (", ");
+    };
+    const auto withOverride = [] (const juce::String& label, const juce::String& extra)
+    {
+        return extra.isEmpty() ? label : label + "  [" + extra + "]";
+    };
+
     if (stereo)
     {
         // pairs 1+2, 3+4, ...; a lone last input (or a single-input device) becomes dual-mono
@@ -1135,19 +1153,151 @@ void ChannelStrip::rebuildInputMenu()
         {
             const auto label = ch + 1 < n ? "In " + juce::String (ch + 1) + "+" + juce::String (ch + 2)
                                           : "In " + juce::String (ch + 1) + " (dual mono)";
-            input.addItem (label, ch + 1);
+            auto extra = overrideText (ch);
+            if (ch + 1 < n && overrideText (ch + 1) != extra)
+                extra = juce::StringArray { overrideText (ch), overrideText (ch + 1) }.joinIntoString (" / ");
+            input.addItem (withOverride (label, extra.trimCharactersAtEnd (" /").trimCharactersAtStart (" /")), ch + 1);
         }
     }
     else
     {
         for (int ch = 0; ch < n; ++ch)
-            input.addItem ("In " + juce::String (ch + 1) + ": " + inputNames[ch], ch + 1);
+            input.addItem (withOverride ("In " + juce::String (ch + 1) + ": " + inputNames[ch], overrideText (ch)), ch + 1);
     }
 
     auto wanted = std::min (tr.inputChannel.load(), n - 1);
     if (stereo)
         wanted -= wanted % 2;
     input.setSelectedId (wanted + 1, juce::sendNotificationSync);
+
+    const auto extra = juce::StringArray { overrideText (wanted), stereo ? overrideText (wanted + 1) : juce::String() };
+    input.setTooltip (extra.joinIntoString (" ").trim().isEmpty()
+                          ? "The input this track records from"
+                          : "The input this track records from. It has a delay or polarity setting: "
+                                + withOverride ("", extra.joinIntoString (" / ").trimCharactersAtEnd (" /")).trim()
+                                + ". Change it under Input corrections in Audio Settings.");
+}
+
+//==============================================================================
+InputCorrections::InputCorrections (juce::AudioDeviceManager& dm, TapeEngine& e, std::function<void()> onChange)
+    : deviceManager (dm), engine (e), changed (std::move (onChange))
+{
+    heading.setText ("Input corrections", juce::dontSendNotification);
+    heading.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    addAndMakeVisible (heading);
+    help.setText ("For gear between a source and the interface that delays or flips the signal, like a digital "
+                  "pedal on a submixer. New recordings from a corrected input are moved earlier by its delay (on top "
+                  "of the latency trim) and flipped if set, on any track. Saved for this interface.",
+                  juce::dontSendNotification);
+    help.setFont (juce::FontOptions (12.5f));
+    help.setJustificationType (juce::Justification::topLeft);
+    help.setMinimumHorizontalScale (1.0f);
+    addAndMakeVisible (help);
+
+    viewport.setViewedComponent (&list, false);
+    viewport.setScrollBarsShown (true, false);
+    addAndMakeVisible (viewport);
+
+    deviceManager.addChangeListener (this);
+    rebuild();
+}
+
+InputCorrections::~InputCorrections()
+{
+    deviceManager.removeChangeListener (this);
+}
+
+void InputCorrections::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    // after MainComponent has loaded the new interface's corrections
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<InputCorrections> (this)]
+                                     { if (safe != nullptr) safe->rebuild(); });
+}
+
+void InputCorrections::rebuild()
+{
+    rows.clear();
+    juce::StringArray names;
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+    {
+        const auto all = device->getInputChannelNames();
+        const auto active = device->getActiveInputChannels();
+        for (int i = 0; i < all.size(); ++i)
+            if (active[i])
+                names.add (all[i]);
+    }
+
+    for (int ch = 0; ch < std::min (names.size(), TapeEngine::maxInputs); ++ch)
+    {
+        auto* row = rows.add (new Row());
+        row->name.setText ("In " + juce::String (ch + 1) + ": " + names[ch], juce::dontSendNotification);
+        row->name.setMinimumHorizontalScale (0.8f);
+        row->delay.setRange (TapeEngine::minInputDelayMs, TapeEngine::maxInputDelayMs, 0.01);
+        row->delay.setTextValueSuffix (" ms");
+        row->delay.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 22);
+        row->delay.setDoubleClickReturnValue (true, 0.0);
+        row->delay.setValue (engine.inputDelayMs[(size_t) ch].load(), juce::dontSendNotification);
+        row->delay.setTooltip ("Extra delay on this input: new recordings from it are moved this much earlier. "
+                               "Type a value, or double-click for 0.");
+        row->flip.setToggleState (engine.inputFlip[(size_t) ch].load(), juce::dontSendNotification);
+        row->flip.setTooltip ("Flip this input's polarity");
+        row->delay.onValueChange = [this, ch, row]
+        {
+            engine.inputDelayMs[(size_t) ch] = (float) row->delay.getValue();
+            if (changed) changed();
+        };
+        row->flip.onClick = [this, ch, row]
+        {
+            engine.inputFlip[(size_t) ch] = row->flip.getToggleState();
+            if (changed) changed();
+        };
+        for (auto* c : std::initializer_list<juce::Component*> { &row->name, &row->delay, &row->flip })
+            row->addAndMakeVisible (c);
+        list.addAndMakeVisible (row);
+    }
+    if (rows.isEmpty())
+    {
+        auto* row = rows.add (new Row());
+        row->name.setText ("No inputs enabled", juce::dontSendNotification);
+        row->addAndMakeVisible (row->name);
+        list.addAndMakeVisible (row);
+    }
+    resized();
+}
+
+void InputCorrections::Row::resized()
+{
+    auto r = getLocalBounds();
+    flip.setBounds (r.removeFromRight (60));
+    if (delay.isVisible() && delay.getParentComponent() != nullptr)
+    {
+        name.setBounds (r.removeFromLeft (r.getWidth() * 2 / 5));
+        delay.setBounds (r.withTrimmedRight (8));
+    }
+    else
+        name.setBounds (getLocalBounds());
+}
+
+void InputCorrections::resized()
+{
+    auto r = getLocalBounds();
+    r.removeFromTop (8);
+    heading.setBounds (r.removeFromTop (22));
+    help.setBounds (r.removeFromTop (50));
+    r.removeFromTop (4);
+    viewport.setBounds (r);
+
+    constexpr int rowH = 28;
+    const int w = r.getWidth() - viewport.getScrollBarThickness();
+    list.setSize (w, rows.size() * rowH);
+    for (int i = 0; i < rows.size(); ++i)
+        rows[i]->setBounds (0, i * rowH, w, rowH - 2);
+}
+
+void InputCorrections::paint (juce::Graphics& g)
+{
+    g.setColour (Porta::bodyDark);
+    g.fillRect (0, 0, getWidth(), 1);
 }
 
 void ChannelStrip::showName()
@@ -1577,10 +1727,60 @@ void MainComponent::updateInputNames()
                         juce::dontSendNotification);
     }
 
+    loadInputOverrides();
     for (auto* s : strips)
         s->setInputNames (names);
 
     loadTrimForDevice();
+}
+
+// Per-input delay and polarity, saved per interface as "input:delayMs:flip;..." (inputs counted
+// among the enabled ones, the way the channels' input menus count them).
+void MainComponent::loadInputOverrides()
+{
+    for (int ch = 0; ch < TapeEngine::maxInputs; ++ch)
+    {
+        engine.inputDelayMs[(size_t) ch] = 0.0f;
+        engine.inputFlip[(size_t) ch] = false;
+    }
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr || settingsFile == nullptr)
+        return;
+
+    for (auto& item : juce::StringArray::fromTokens (settingsFile->getValue ("inputOverrides " + device->getName()), ";", {}))
+    {
+        auto parts = juce::StringArray::fromTokens (item, ":", {});
+        if (parts.size() != 3)
+            continue;
+        const int ch = parts[0].getIntValue();
+        if (ch < 0 || ch >= TapeEngine::maxInputs)
+            continue;
+        engine.inputDelayMs[(size_t) ch] = juce::jlimit (TapeEngine::minInputDelayMs, TapeEngine::maxInputDelayMs,
+                                                         parts[1].getFloatValue());
+        engine.inputFlip[(size_t) ch] = parts[2].getIntValue() != 0;
+    }
+}
+
+void MainComponent::saveInputOverrides()
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr || settingsFile == nullptr)
+        return;
+
+    juce::StringArray items;
+    for (int ch = 0; ch < TapeEngine::maxInputs; ++ch)
+    {
+        const float ms = engine.inputDelayMs[(size_t) ch].load();
+        const bool flipped = engine.inputFlip[(size_t) ch].load();
+        if (std::abs (ms) >= 0.005f || flipped)
+            items.add (juce::String (ch) + ":" + juce::String (ms, 2) + ":" + (flipped ? "1" : "0"));
+    }
+    const auto key = "inputOverrides " + device->getName();
+    if (items.isEmpty())
+        settingsFile->removeValue (key);
+    else
+        settingsFile->setValue (key, items.joinIntoString (";"));
+    settingsFile->saveIfNeeded();
 }
 
 // The trim is saved per interface, sample rate and buffer size, since the driver's own
@@ -1668,11 +1868,32 @@ void MainComponent::showCalibration()
 
 void MainComponent::showAudioSettings()
 {
-    auto* selector = new juce::AudioDeviceSelectorComponent (deviceManager, 0, 16, 2, 2, false, false, true, false);
-    selector->setSize (520, 420);
+    // the interface's own settings, then the per-input corrections under them
+    struct Content : public juce::Component
+    {
+        std::unique_ptr<juce::AudioDeviceSelectorComponent> selector;
+        std::unique_ptr<InputCorrections> corrections;
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            selector->setBounds (r.removeFromTop (420));
+            corrections->setBounds (r.reduced (12, 0).withTrimmedBottom (12));
+        }
+    };
+    auto* content = new Content();
+    content->selector = std::make_unique<juce::AudioDeviceSelectorComponent> (deviceManager, 0, 16, 2, 2, false, false, true, false);
+    content->corrections = std::make_unique<InputCorrections> (deviceManager, engine, [this]
+    {
+        saveInputOverrides();
+        for (auto* s : strips)
+            s->rebuildInputMenu();
+    });
+    content->addAndMakeVisible (*content->selector);
+    content->addAndMakeVisible (*content->corrections);
+    content->setSize (520, 420 + 320);
 
     juce::DialogWindow::LaunchOptions o;
-    o.content.setOwned (selector);
+    o.content.setOwned (content);
     o.dialogTitle = "Audio Settings";
     o.dialogBackgroundColour = Colours::panel;
     o.escapeKeyTriggersCloseButton = true;

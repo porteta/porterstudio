@@ -434,6 +434,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         float lvl, gL, gR, peak[2];
         bool armed, muted, soloed, stereo, wrote;
         const float* src[2];
+        float sign[2];       // input polarity
+        int latency;         // round trip plus the input's extra delay, in device samples
         int64_t extent;
     };
     std::array<Snap, numTracks> sn {};
@@ -454,6 +456,16 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         const int ch = tr.inputChannel.load();
         s.src[0] = inputPtr (ch);
         s.src[1] = s.stereo ? (inputPtr (ch + 1) != nullptr ? inputPtr (ch + 1) : s.src[0]) : nullptr;
+
+        const int ch2 = s.stereo && inputPtr (ch + 1) != nullptr ? ch + 1 : ch;
+        const auto inRange = [] (int c) { return c >= 0 && c < maxInputs; };
+        s.sign[0] = inRange (ch)  && inputFlip[(size_t) ch].load()  ? -1.0f : 1.0f;
+        s.sign[1] = inRange (ch2) && inputFlip[(size_t) ch2].load() ? -1.0f : 1.0f;
+        float extraMs = inRange (ch) ? inputDelayMs[(size_t) ch].load() : 0.0f;
+        if (s.stereo && inRange (ch2) && std::abs (inputDelayMs[(size_t) ch2].load()) > std::abs (extraMs))
+            extraMs = inputDelayMs[(size_t) ch2].load();
+        extraMs = juce::jlimit (minInputDelayMs, maxInputDelayMs, extraMs);
+        s.latency = juce::jlimit (0, historySize - 2, (int) std::lround (latency + extraMs * 0.001 * devRate));
 
         panGains (tr.pan.load(), s.stereo, s.gL, s.gR);
         channelDsp[(size_t) t].setSettings (tr.settings());
@@ -497,8 +509,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
             auto& s = sn[(size_t) t];
             const auto& d = tape[(size_t) t];
 
-            x[t][0] = s.src[0] != nullptr ? s.src[0][i] : 0.0f;
-            x[t][1] = s.src[1] != nullptr ? s.src[1][i] : 0.0f;
+            x[t][0] = s.src[0] != nullptr ? s.src[0][i] * s.sign[0] : 0.0f;
+            x[t][1] = s.src[1] != nullptr ? s.src[1][i] * s.sign[1] : 0.0f;
 
             const float target = (recording && s.armed) ? 1.0f : 0.0f;
             tr.recGain = tr.recGain < target ? std::min (1.0f, tr.recGain + recStep)
@@ -553,82 +565,78 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
             busR += clickOut;
         }
 
-        // ---- record: write the input where the tape was one round trip ago ----
+        // ---- record: write each input where the tape was one round trip ago (plus any extra
+        // delay set for that input, so it lands where the player heard it) ----
         posHistory[(size_t) historyIndex] = pos;
         incHistory[(size_t) historyIndex] = inc;
-        const auto then = (size_t) ((historyIndex - latencySamples) & (historySize - 1));
+        const int nowIndex = historyIndex;
         historyIndex = (historyIndex + 1) & (historySize - 1);
-        const double writePos = posHistory[then], writeInc = incHistory[then];
 
-        if (anyRec && writeInc > 0.0)
+        if (anyRec)
         {
-            if (! writeHeadSynced)
+            const bool sync = ! writeHeadSynced;
+            writeHeadSynced = true;
+
+            for (int t = 0; t < numTracks; ++t)
             {
-                writeHeadSynced = true;
-                for (int t = 0; t < numTracks; ++t)
-                    for (int c = 0; c < 2; ++c)
-                        tracks[(size_t) t].prevIn[c] = x[t][c];
-            }
-            else
-            {
-                double base = writePos, wpNew = writePos + writeInc;
+                auto& tr = tracks[(size_t) t];
+                auto& s = sn[(size_t) t];
+                const auto then = (size_t) ((nowIndex - s.latency) & (historySize - 1));
+                const double writePos = posHistory[then], writeInc = incHistory[then];
+                const float g = tr.recGain;
 
-                // Tape samples to write this step: k in (base, base + inc]. When the write head
-                // crosses the loop end it wraps to the loop start, so it splits into two spans.
-                struct Span { int64_t k0, k1; double base; };
-                Span spans[2];
-                int numSpans = 0;
+                if (! sync && g > 0.0f && writeInc > 0.0)
+                {
+                    double base = writePos, wpNew = writePos + writeInc;
 
-                if (loopOn && m == Mode::playing && base < loopEnd && wpNew >= loopEnd)
-                {
-                    spans[numSpans++] = { (int64_t) std::floor (base) + 1, (int64_t) loopEnd - 1, base };
-                    base -= loopLen;
-                    wpNew -= loopLen;
-                    spans[numSpans++] = { std::max ((int64_t) std::floor (base) + 1, (int64_t) loopStart),
-                                          (int64_t) std::floor (wpNew), base };
-                }
-                else
-                {
-                    spans[numSpans++] = { (int64_t) std::floor (base) + 1, (int64_t) std::floor (wpNew), base };
-                }
+                    // Tape samples to write this step: k in (base, base + inc]. When the write head
+                    // crosses the loop end it wraps to the loop start, so it splits into two spans.
+                    struct Span { int64_t k0, k1; double base; };
+                    Span spans[2];
+                    int numSpans = 0;
 
-                for (int t = 0; t < numTracks; ++t)
-                {
-                    auto& tr = tracks[(size_t) t];
-                    auto& s = sn[(size_t) t];
-                    const float g = tr.recGain;
+                    if (loopOn && m == Mode::playing && base < loopEnd && wpNew >= loopEnd)
+                    {
+                        spans[numSpans++] = { (int64_t) std::floor (base) + 1, (int64_t) loopEnd - 1, base };
+                        base -= loopLen;
+                        wpNew -= loopLen;
+                        spans[numSpans++] = { std::max ((int64_t) std::floor (base) + 1, (int64_t) loopStart),
+                                              (int64_t) std::floor (wpNew), base };
+                    }
+                    else
+                    {
+                        spans[numSpans++] = { (int64_t) std::floor (base) + 1, (int64_t) std::floor (wpNew), base };
+                    }
+
                     const int numCh = s.stereo ? 2 : 1;
                     // replace: old * (1 - g); sound-on-sound: old fades only by (1 - keep) as g rises
                     const float oldGain = 1.0f - g + g * keep;
 
-                    if (g > 0.0f)
+                    for (int sp = 0; sp < numSpans; ++sp)
                     {
-                        for (int sp = 0; sp < numSpans; ++sp)
+                        const auto k0 = std::max<int64_t> (0, spans[sp].k0);
+                        const auto k1 = std::min<int64_t> (tapeLength - 1, spans[sp].k1);
+                        if (k1 < k0)
+                            continue;
+
+                        for (int c = 0; c < numCh; ++c)
                         {
-                            const auto k0 = std::max<int64_t> (0, spans[sp].k0);
-                            const auto k1 = std::min<int64_t> (tapeLength - 1, spans[sp].k1);
-                            if (k1 < k0)
-                                continue;
-
-                            for (int c = 0; c < numCh; ++c)
+                            float* d = tape[(size_t) t][(size_t) c];
+                            for (auto k = k0; k <= k1; ++k)
                             {
-                                float* d = tape[(size_t) t][(size_t) c];
-                                for (auto k = k0; k <= k1; ++k)
-                                {
-                                    const auto frac = (float) (((double) k - spans[sp].base) / writeInc);
-                                    const float v = tr.prevIn[c] + (x[t][c] - tr.prevIn[c]) * frac;
-                                    d[k] = d[k] * oldGain + v * g;
-                                }
+                                const auto frac = (float) (((double) k - spans[sp].base) / writeInc);
+                                const float v = tr.prevIn[c] + (x[t][c] - tr.prevIn[c]) * frac;
+                                d[k] = d[k] * oldGain + v * g;
                             }
-                            s.extent = std::max (s.extent, k1);
-                            hw = std::max (hw, k1);
-                            s.wrote = true;
                         }
+                        s.extent = std::max (s.extent, k1);
+                        hw = std::max (hw, k1);
+                        s.wrote = true;
                     }
-
-                    tr.prevIn[0] = x[t][0];
-                    tr.prevIn[1] = x[t][1];
                 }
+
+                tr.prevIn[0] = x[t][0];
+                tr.prevIn[1] = x[t][1];
             }
         }
         else

@@ -110,6 +110,15 @@ public:
     Metronome metronome;
     std::atomic<double> userLatencyMs { 0.0 };
 
+    // Per-input corrections for gear between a source and the interface (a digital pedal on a
+    // submixer, say): an extra delay added to the round trip for any track recording from that
+    // input, so it lands on time, and a polarity flip. Indexed like Track::inputChannel. A stereo
+    // track takes each side's flip from its own input, and the delay that is further from zero.
+    static constexpr int maxInputs = 64;
+    static constexpr float minInputDelayMs = -50.0f, maxInputDelayMs = 200.0f;
+    std::array<std::atomic<float>, maxInputs> inputDelayMs {};
+    std::array<std::atomic<bool>, maxInputs> inputFlip {};
+
     // Pass armed tracks' inputs to the output. Off by default: most interfaces monitor the
     // input directly, and hearing it again through the app doubles it.
     std::atomic<bool> monitorInputs { false };

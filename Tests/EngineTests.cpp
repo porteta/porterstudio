@@ -841,6 +841,83 @@ int main()
                 leaked = std::max (leaked, std::abs (e.trackData (0, 0)[i]));
             ok &= check ("click: never recorded on an armed track", leaked, 0.0, 1.0e-6);
         }
+
+        // Per-input overrides: the click goes out through a Y-cable into two inputs, one direct
+        // (the 1700-sample round trip the trim corrects) and one through a digital pedal that
+        // adds 333 samples (6.94 ms) and flips polarity, like the measured EPM6 path. Without an
+        // override the pedal track lands late and upside down; with one, it matches the direct one.
+        const auto yCable = [&] (bool overrideOn, std::vector<float>& direct, std::vector<float>& pedal)
+        {
+            const double delay = 1700.0, pedalDelay = 333.0;
+            TapeEngine e;
+            e.metronome.enabled = true;
+            e.metronome.bpm = 120.0;
+            e.track (0).inputChannel = 0;
+            e.track (1).inputChannel = 1;
+            e.track (0).armed = true;
+            e.track (1).armed = true;
+            e.userLatencyMs = delay / fs * 1000.0;
+            if (overrideOn)
+            {
+                e.inputDelayMs[1] = (float) (pedalDelay / fs * 1000.0);
+                e.inputFlip[1] = true;
+            }
+            e.toggleRecord();
+            e.play();
+
+            std::vector<float> history, l (block), r (block), in0 (block), in1 (block);
+            for (int b = 0; b < (int) (2.4 * fs) / block; ++b)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const auto at = [&] (double d)
+                    {
+                        const auto idx = (int64_t) history.size() + i - (int64_t) d;
+                        return idx >= 0 && idx < (int64_t) history.size() ? history[(size_t) idx] : 0.0f;
+                    };
+                    in0[(size_t) i] = at (delay);
+                    in1[(size_t) i] = -at (delay + pedalDelay);
+                }
+                const float* ins[] = { in0.data(), in1.data() };
+                float* outs[] = { l.data(), r.data() };
+                e.audioDeviceIOCallbackWithContext (ins, 2, outs, 2, block, ctx);
+                history.insert (history.end(), l.begin(), l.end());
+            }
+            e.stop();
+            direct.assign (e.trackData (0, 0), e.trackData (0, 0) + (int64_t) (2.2 * fs));
+            pedal.assign (e.trackData (1, 0), e.trackData (1, 0) + (int64_t) (2.2 * fs));
+        };
+        // best lag (pedal vs direct, in samples) and the sign of the match, over the second half
+        const auto compare = [&] (const std::vector<float>& a, const std::vector<float>& b, double& sign)
+        {
+            int bestLag = 0;
+            double best = 0.0;
+            for (int lag = -600; lag <= 600; ++lag)
+            {
+                double acc = 0.0;
+                for (size_t i = (size_t) (1.0 * fs); i < (size_t) (2.0 * fs); ++i)
+                    acc += (double) a[i] * b[(size_t) ((int64_t) i + lag)];
+                if (std::abs (acc) > std::abs (best)) { best = acc; bestLag = lag; }
+            }
+            sign = best < 0.0 ? -1.0 : 1.0;
+            return bestLag;
+        };
+        {
+            std::vector<float> direct, pedal;
+            double sign = 0.0;
+            yCable (false, direct, pedal);
+            const int lag = compare (direct, pedal, sign);
+            ok &= check ("input override off: pedal input lands late (samples)", lag, 333.0, 1.0);
+            ok &= check ("input override off: ...and upside down", sign, -1.0, 0.0);
+            yCable (true, direct, pedal);
+            const int lag2 = compare (direct, pedal, sign);
+            ok &= check ("input override on: pedal input lines up with direct (samples)", lag2, 0.0, 1.0);
+            ok &= check ("input override on: ...the right way up", sign, 1.0, 0.0);
+            float worst = 0.0f;
+            for (size_t i = (size_t) (1.0 * fs); i < (size_t) (2.0 * fs); ++i)
+                worst = std::max (worst, std::abs (direct[i] - pedal[i]));
+            ok &= check ("input override on: the two takes match (worst sample off)", worst, 0.0, 0.01);
+        }
     }
 
 
