@@ -713,7 +713,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
 
 //==============================================================================
 juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames,
-                                      bool postFader)
+                                      StemTap tap)
 {
     // Every stem gets the same length, so they line up when dropped into a DAW at bar 1.
     const auto length = highWater.load();
@@ -734,7 +734,8 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
 
     // Post-fader, each stem is the track as it sounds in the mix: through its strip, at its fader
     // level and pan (so every stem is stereo, and the stems add up to the mix before MASTER).
-    // Pre-fader stops after the strip, and keeps mono tracks mono.
+    // Pre-fader stops after the strip; raw skips the strip too. Both keep mono tracks mono.
+    const bool postFader = tap == StemTap::postFader, throughStrip = tap != StemTap::raw;
     for (int t = 0; t < numTracks; ++t)
     {
         if (! trackHasAudio (t))
@@ -778,7 +779,8 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
                 const auto at = (double) (start + i) * speed;
                 float l = speed == 1.0 ? left[start + i] : readHermite (left, at);
                 float r = speed == 1.0 ? right[start + i] : readHermite (right, at);
-                dsp.process (l, r);
+                if (throughStrip)
+                    dsp.process (l, r);
                 wl[i] = l * level * gainL;
                 wr[i] = (stereo ? r : l) * level * gainR;
             }

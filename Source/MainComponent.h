@@ -298,7 +298,8 @@ private:
     juce::Slider keepKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Label keepLabel { {}, "KEEP" };
     juce::ToggleButton exportVarispeed { "Export at current pitch" };
-    juce::ToggleButton exportPostFader { "Post-fader (with fader and pan)" };
+    juce::Label exportTapLabel { {}, "Stems" };
+    juce::ComboBox exportTap;   // raw / pre-fader / post-fader (TapeEngine::StemTap + 1)
     juce::ToggleButton monitorInputs { "Monitor inputs through PorterStudio" };
     juce::ToggleButton snapToHits { "SNAP TO HITS" };
 

@@ -1252,7 +1252,7 @@ int main()
         folder.deleteRecursively();
 
         // pre-fader: through the strip, but no fader or pan, and a mono track stays mono
-        const auto pre = e.exportStems (folder, false, {}, false);
+        const auto pre = e.exportStems (folder, false, {}, TapeEngine::StemTap::preFader);
         files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
         ok &= check ("stems pre-fader: exported", pre.wasOk() && files.size() == 1 ? 1.0 : 0.0, 1.0, 0.0);
         if (files.size() == 1)
@@ -1277,7 +1277,7 @@ int main()
         s2.setTrackExtent (0, (int64_t) fs);
         s2.track (0).pan = -1.0f;
         s2.track (0).level = 0.3f;
-        s2.exportStems (folder, false, {}, false);
+        s2.exportStems (folder, false, {}, TapeEngine::StemTap::preFader);
         files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
         if (files.size() == 1)
         {
@@ -1291,6 +1291,26 @@ int main()
         }
         else
             ok &= check ("stems pre-fader: stereo exported", 0.0, 1.0, 0.0);
+        folder.deleteRecursively();
+
+        // raw: exactly as recorded, strip skipped, mono stays mono
+        e.exportStems (folder, false, {}, TapeEngine::StemTap::raw);
+        files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        if (files.size() == 1)
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (files[0]));
+            juce::AudioBuffer<float> b ((int) reader->numChannels, (int) reader->lengthInSamples);
+            reader->read (&b, 0, b.getNumSamples(), 0, true, true);
+            ok &= check ("stems raw: mono track is a mono file", (double) reader->numChannels, 1.0, 0.0);
+            float worst = 0.0f;
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                worst = std::max (worst, std::abs (b.getSample (0, i) - e.trackData (0, 0)[i]));
+            ok &= check ("stems raw: the recording, untouched (worst sample off, 24-bit)", worst, 0.0, 1.0e-6);
+        }
+        else
+            ok &= check ("stems raw: exported", 0.0, 1.0, 0.0);
         folder.deleteRecursively();
     }
 

@@ -1497,14 +1497,21 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     exportVarispeed.setColour (juce::ToggleButton::textColourId, Colours::text);
     addAndMakeVisible (exportVarispeed);
 
-    exportPostFader.setToggleState (settingsFile->getBoolValue ("exportPostFader", true), juce::dontSendNotification);
-    exportPostFader.setColour (juce::ToggleButton::textColourId, Colours::text);
-    exportPostFader.setTooltip ("On: stems are the tracks as they sound in the mix (strip, fader and pan; all stereo). "
-                                "Off (pre-fader): stems stop after GAIN, LO CUT, EQ and COMP, with no fader or pan, "
-                                "and mono tracks export as mono files.");
-    exportPostFader.onClick = [this] { settingsFile->setValue ("exportPostFader", exportPostFader.getToggleState()); };
-    exportPostFader.setWantsKeyboardFocus (false);
-    addAndMakeVisible (exportPostFader);
+    exportTap.addItem ("Raw (as recorded)", 1 + (int) TapeEngine::StemTap::raw);
+    exportTap.addItem ("Pre-fader (strip, no fader/pan)", 1 + (int) TapeEngine::StemTap::preFader);
+    exportTap.addItem ("Post-fader (as in the mix)", 1 + (int) TapeEngine::StemTap::postFader);
+    exportTap.setSelectedId (juce::jlimit (1, 3, settingsFile->getIntValue ("exportTap", 1 + (int) TapeEngine::StemTap::postFader)),
+                             juce::dontSendNotification);
+    exportTap.setTooltip ("What each stem is taken from. Raw: the track as recorded. "
+                          "Pre-fader: through GAIN, LO CUT, EQ and COMP, without the fader or pan. "
+                          "Post-fader: as it sounds in the mix, with fader and pan, so the stems add up to the mix. "
+                          "Post-fader stems are all stereo; otherwise mono tracks export as mono files.");
+    exportTap.onChange = [this] { settingsFile->setValue ("exportTap", exportTap.getSelectedId()); };
+    exportTap.setWantsKeyboardFocus (false);
+    addAndMakeVisible (exportTap);
+    exportTapLabel.setColour (juce::Label::textColourId, Colours::text);
+    exportTapLabel.setFont (juce::FontOptions (14.0f));
+    addAndMakeVisible (exportTapLabel);
 
     setWantsKeyboardFocus (true);
     setSize (1440, 800);
@@ -1689,7 +1696,8 @@ void MainComponent::exportStems()
         juce::StringArray names;
         for (auto& n : uiState.trackNames)
             names.add (n);
-        auto result = engine.exportStems (folder, exportVarispeed.getToggleState(), names, exportPostFader.getToggleState());
+        auto result = engine.exportStems (folder, exportVarispeed.getToggleState(), names,
+                                          (TapeEngine::StemTap) (exportTap.getSelectedId() - 1));
         if (result.failed())
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Export failed", result.getErrorMessage());
         else
@@ -2046,12 +2054,18 @@ void MainComponent::resized()
     rack.setBounds (r.removeFromLeft (250));
 
     // export + audio settings live at the foot of the rack
-    rack.setFooterHeight (166);
+    rack.setFooterHeight (176);
     auto footer = rack.getFooterArea() + rack.getPosition();
     monitorInputs.setBounds (footer.removeFromTop (26));
     footer.removeFromTop (10);
     exportVarispeed.setBounds (footer.removeFromTop (26));
-    exportPostFader.setBounds (footer.removeFromTop (26));
+    {
+        footer.removeFromTop (4);
+        auto row = footer.removeFromTop (26);
+        exportTapLabel.setBounds (row.removeFromLeft (50));
+        exportTap.setBounds (row);
+        footer.removeFromTop (6);
+    }
     footer.removeFromTop (6);
     exportButton.setBounds (footer.removeFromTop (30));
     footer.removeFromTop (8);

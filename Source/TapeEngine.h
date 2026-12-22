@@ -166,12 +166,16 @@ public:
     int64_t getLoopInSample() const                 { return loopIn.load(); }
     int64_t getLoopOutSample() const                { return loopOut.load(); }
     bool isFullyStopped() const { return mode == Mode::stopped && publishedSpeed.load() == 0.0; }
+    // Where each stem is taken from:
+    //  - raw: the track as recorded (no strip, fader or pan)
+    //  - preFader: after the strip (GAIN, LO CUT, EQ, COMP), without fader or pan
+    //  - postFader: as it sounds in the mix (strip, fader and pan), so the stems add up to the mix
+    // Post-fader stems are always stereo; otherwise mono tracks come out as mono files.
+    enum class StemTap { raw, preFader, postFader };
+
     // trackNames (optional) go into the file names, e.g. "... - 2 Vocals.wav".
-    // Post-fader stems are the tracks as they sound in the mix (strip, fader and pan: always
-    // stereo, and they add up to the mix). Pre-fader stems stop after the strip (GAIN, LO CUT, EQ,
-    // COMP): no fader or pan, and mono tracks come out as mono files.
     juce::Result exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames = {},
-                              bool postFader = true);
+                              StemTap tap = StemTap::postFader);
 
     // AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
