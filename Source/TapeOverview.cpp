@@ -347,6 +347,33 @@ void TapeAnalyser::analyseNow()
     requestedOnce = true;
     if (auto ov = TapeOverview::build (sources(), TapeEngine::tapeRate))
         publish (std::move (ov));
+    measureForCompressors();
+}
+
+bool TapeAnalyser::measureForCompressors (const std::function<bool()>& cancelled)
+{
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+    {
+        auto& tr = engine.track (t);
+        const auto generation = tr.audioGeneration.load();
+        const auto extent = tr.extent.load();
+        if (generation == measuredGeneration[(size_t) t] && extent == measuredExtent[(size_t) t])
+            continue;
+
+        CompProfile profile;   // an empty track gets the defaults
+        if (extent > 0)
+        {
+            const auto len = std::min (extent + 1, engine.getTapeLength());
+            profile = ChannelDsp::analyse (engine.trackData (t, 0), tr.stereo.load() ? engine.trackData (t, 1) : nullptr,
+                                           len, TapeEngine::tapeRate, cancelled);
+            if (cancelled && cancelled())
+                return false;
+        }
+        tr.setCompProfile (profile);
+        measuredGeneration[(size_t) t] = generation;
+        measuredExtent[(size_t) t] = extent;
+    }
+    return true;
 }
 
 std::shared_ptr<const TapeOverview> TapeAnalyser::get() const
@@ -377,6 +404,8 @@ void TapeAnalyser::run()
                 publish (std::move (ov));
             if (threadShouldExit())
                 return;
+            if (! pending.load())
+                measureForCompressors ([this] { return threadShouldExit() || pending.load(); });
         }
         wait (-1);
     }

@@ -37,6 +37,27 @@ private:
     juce::Slider& slider;
 };
 
+// A channel knob whose tooltip is worked out when it's shown (so it can give the current value
+// and, for COMP, what it's doing right now), and which can offer a menu on right-click.
+class ChannelKnob : public juce::Slider
+{
+public:
+    ChannelKnob() : juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox) {}
+    std::function<juce::String()> describe;
+    std::function<void()> onMenu;
+
+    juce::String getTooltip() override { return describe ? describe() : juce::Slider::getTooltip(); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() && onMenu)
+            onMenu();
+        else
+            juce::Slider::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu() || ! onMenu) juce::Slider::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override   { if (! e.mods.isPopupMenu() || ! onMenu) juce::Slider::mouseUp (e); }
+};
+
 class ChannelStrip : public juce::Component
 {
 public:
@@ -59,16 +80,17 @@ private:
     juce::ComboBox input;
     juce::TextButton format { "MONO" }, arm { "REC" }, mute { "M" }, solo { "S" }, erase { "Erase" };
     juce::StringArray inputNames;
-    juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+    ChannelKnob pan;
     juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
     LevelMeter meter;
 
     // playback tone, compressor and low cut above the fader: GAIN EQ / COMP PAN, then LO CUT
-    juce::Slider gain, eq, comp;
+    ChannelKnob gain, eq, comp;
     juce::TextButton loCut { "LO CUT" };
     std::vector<std::pair<juce::Slider*, juce::String>> knobLabels;
-    juce::Rectangle<float> compLed;
-    float shownReduction = 0.0f;
+    juce::Rectangle<float> compMeter;   // the gain-reduction LEDs beside COMP
+    float shownReductionDb = 0.0f;      // with meter-like ballistics
+    void showPivotMenu();
 };
 
 // The click's tempo on a small red display like the counter. Drag up or down or scroll to change
@@ -276,6 +298,7 @@ private:
     juce::Slider keepKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Label keepLabel { {}, "KEEP" };
     juce::ToggleButton exportVarispeed { "Export at current pitch" };
+    juce::ToggleButton exportPostFader { "Post-fader (with fader and pan)" };
     juce::ToggleButton monitorInputs { "Monitor inputs through PorterStudio" };
     juce::ToggleButton snapToHits { "SNAP TO HITS" };
 

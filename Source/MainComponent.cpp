@@ -1018,9 +1018,9 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
     pan.setColour (juce::Slider::rotarySliderFillColourId, Porta::knobGrey);
     pan.onValueChange = [this] { engine.track (index).pan = (float) pan.getValue(); };
 
-    // EQ / COMP knobs: double-click returns each to its neutral spot
-    auto setUpKnob = [this] (juce::Slider& k, const juce::String& label, juce::Colour colour, double lowest, double highest,
-                             double neutral, std::function<juce::String (double)> text, const juce::String& tip)
+    // GAIN / EQ / COMP knobs: double-click returns each to its neutral spot; hover for the value
+    auto setUpKnob = [this] (ChannelKnob& k, const juce::String& label, juce::Colour colour, double lowest, double highest,
+                             double neutral, std::function<juce::String (double)> text, std::function<juce::String()> tip)
     {
         k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         k.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -1029,26 +1029,56 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
         k.setColour (juce::Slider::rotarySliderFillColourId, colour);
         k.textFromValueFunction = std::move (text);
         k.setPopupDisplayEnabled (true, true, getParentComponent() != nullptr ? getParentComponent() : this);
-        k.setTooltip (tip);
+        k.describe = std::move (tip);
         addAndMakeVisible (k);
         knobLabels.push_back ({ &k, label });
     };
     setUpKnob (gain, "GAIN", Porta::knobRed, -ChannelSettings::gainRangeDb, ChannelSettings::gainRangeDb, 0.0,
                [] (double v) { return std::abs (v) < 0.05 ? juce::String ("0 dB") : (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; },
-               "Gain: turn the track up or down before LO CUT, EQ and COMP, up to 20 dB either way. "
-               "Turning it up also works the compressor harder. Playback only.");
+               [this]
+               {
+                   return "GAIN  " + gain.getTextFromValue (gain.getValue())
+                        + "\nTurns the track up or down (up to 20 dB either way) before LO CUT, EQ and COMP. Playback only.";
+               });
     setUpKnob (eq, "EQ", Porta::knobBlue, -100.0, 100.0, 0.0,
                [] (double v)
                {
                    if (std::abs (v) < 0.5) return juce::String ("Flat");
                    return juce::String (v < 0.0 ? "Darker " : "Brighter ") + juce::String ((int) std::round (std::abs (v))) + "%";
                },
-               "Tone: left for darker, right for brighter. It tilts the sound around 700 Hz, "
-               "up to 6 dB at each end (playback only)");
+               [this]
+               {
+                   const double db = ChannelSettings::tiltRangeDb * eq.getValue() / 100.0;
+                   const auto pivot = ChannelSettings::tiltPivots[(size_t) juce::jlimit (0, 2, engine.track (index).tonePivot.load())];
+                   const auto hz = pivot >= 1000.0f ? juce::String (pivot / 1000.0f, 1) + " kHz" : juce::String ((int) pivot) + " Hz";
+                   juce::String now = "EQ  " + eq.getTextFromValue (eq.getValue());
+                   if (std::abs (db) >= 0.05)
+                       now << "  (" << (db > 0 ? "+" : "-") << juce::String (std::abs (db), 1) << " dB at the top, "
+                           << (db > 0 ? "-" : "+") << juce::String (std::abs (db), 1) << " dB at the bottom)";
+                   return now + "\nTilts the sound around " + hz + ": left darker, right brighter. "
+                                "Right-click to move the pivot (low, mid, high). Playback only.";
+               });
+    eq.onMenu = [this] { showPivotMenu(); };
     setUpKnob (comp, "COMP", Porta::knobTeal, 0.0, 100.0, 0.0, [] (double v) { return juce::String ((int) v) + "%"; },
-               "Compressor: turn up to even out the level (it adds gain back automatically). "
-               "The light shows it working. Playback only.");
+               [this]
+               {
+                   auto& t = engine.track (index);
+                   juce::String now = "COMP  " + juce::String ((int) comp.getValue()) + "%";
+                   if (comp.getValue() > 0.0)
+                       now << "  (turning down " << juce::String (t.gainReduction.load(), 1) << " dB now, makeup +"
+                           << juce::String (t.settings().compMakeupDb, 1) << " dB)";
+                   return now + "\nEvens out the level: further right holds loud and quiet parts closer together. "
+                                "It keeps the track about as loud as with COMP off, so you can judge it by ear. "
+                                "The amber lights beside it show how much it's turning down (1, 2, 4, 6, 10 dB). Playback only.";
+               });
     knobLabels.push_back ({ &pan, "PAN" });
+    pan.describe = [this]
+    {
+        const double v = pan.getValue();
+        const auto where = std::abs (v) < 0.005 ? juce::String ("centre")
+                                               : juce::String ((int) std::round (std::abs (v) * 100.0)) + "% " + (v < 0 ? "left" : "right");
+        return juce::String (engine.track (index).stereo.load() ? "BALANCE  " : "PAN  ") + where;
+    };
 
     gain.onValueChange = [this] { engine.track (index).gainDb = (float) gain.getValue(); };
     eq.onValueChange   = [this] { engine.track (index).tone = (float) (eq.getValue() / 100.0); };
@@ -1170,14 +1200,13 @@ void ChannelStrip::refresh()
     format.setAlpha (locked ? 0.5f : 1.0f);
     format.setTooltip (locked ? "Locked: erase (and disarm) the track to change mono/stereo"
                               : "Switch between a mono and a stereo track");
-    pan.setTooltip (stereo ? "Balance" : "Pan");
-
-    // the COMP light: brighter the more it's turning the sound down (full at 6 dB)
-    const float reduction = tr.comp.load() > 0.0f ? juce::jlimit (0.0f, 1.0f, tr.gainReduction.load() / 6.0f) : 0.0f;
-    if (std::abs (reduction - shownReduction) > 0.02f)
+    // the lights beside COMP: how much it's turning down, rising at once and falling like a meter
+    const float reduction = tr.comp.load() > 0.0f ? tr.gainReduction.load() : 0.0f;
+    const float shown = reduction > shownReductionDb ? reduction : std::max (reduction, shownReductionDb - 0.6f);
+    if (std::abs (shown - shownReductionDb) > 0.05f || (shown == 0.0f && shownReductionDb != 0.0f))   // NOLINT: exact
     {
-        shownReduction = reduction;
-        repaint (compLed.expanded (4.0f).getSmallestIntegerContainer());
+        shownReductionDb = shown;
+        repaint (compMeter.expanded (3.0f).getSmallestIntegerContainer());
     }
 }
 
@@ -1198,17 +1227,38 @@ void ChannelStrip::paint (juce::Graphics& g)
         g.drawText (label, knob->getBounds().withY (knob->getBottom() - 1).withHeight (12), juce::Justification::centred);
     }
 
-    // COMP light
-    if (! compLed.isEmpty())
+    // gain reduction: a column of five amber lights beside COMP, lit from the bottom at 1, 2, 4, 6
+    // and 10 dB, like the meter on a hardware compressor. Dark while COMP is off.
+    if (! compMeter.isEmpty())
     {
-        if (shownReduction > 0.0f)
+        constexpr float steps[] = { 1.0f, 2.0f, 4.0f, 6.0f, 10.0f };
+        constexpr int n = 5;
+        const float gap = 1.5f, segH = (compMeter.getHeight() - gap * (n - 1)) / n;
+        const bool active = comp.getValue() > 0.0;
+        for (int i = 0; i < n; ++i)
         {
-            g.setColour (Porta::ledAmber.withAlpha (0.35f * shownReduction));
-            g.fillEllipse (compLed.expanded (2.5f));
+            auto seg = compMeter.withHeight (segH).withY (compMeter.getBottom() - (float) (i + 1) * segH - (float) i * gap);
+            const bool lit = active && shownReductionDb >= steps[i] - 0.25f;
+            if (lit)
+            {
+                g.setColour (Porta::ledAmber.withAlpha (0.25f));
+                g.fillRoundedRectangle (seg.expanded (1.5f), 2.0f);
+            }
+            g.setColour (lit ? Porta::ledAmber : Porta::meterAmberDim.withAlpha (active ? 1.0f : 0.6f));
+            g.fillRoundedRectangle (seg, 1.0f);
         }
-        g.setColour (Porta::ledAmber.darker (0.8f).withSaturation (0.4f).interpolatedWith (Porta::ledAmber, shownReduction));
-        g.fillEllipse (compLed);
     }
+}
+
+void ChannelStrip::showPivotMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("EQ pivot");
+    const char* names[] = { "Low (300 Hz): for bass and kick", "Mid (700 Hz)", "High (1.5 kHz): for vocals and cymbals" };
+    const int current = engine.track (index).tonePivot.load();
+    for (int i = 0; i < 3; ++i)
+        menu.addItem (names[i], true, i == current, [this, i] { engine.track (index).tonePivot = i; });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&eq));
 }
 
 void ChannelStrip::resized()
@@ -1233,7 +1283,8 @@ void ChannelStrip::resized()
     r.removeFromTop (4);
     loCut.setBounds (r.removeFromTop (26));
     r.removeFromTop (8);
-    compLed = juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ (float) comp.getX() - 1.0f, (float) comp.getBottom() + 5.0f });
+    // the gain-reduction lights: a slim column in the gap left of the COMP knob
+    compMeter = juce::Rectangle<float> (4.0f, 26.0f).withCentre ({ (float) comp.getX() - 4.0f, (float) comp.getBounds().getCentreY() });
     erase.setBounds (r.removeFromBottom (24));
     r.removeFromBottom (6);
     {
@@ -1446,6 +1497,15 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     exportVarispeed.setColour (juce::ToggleButton::textColourId, Colours::text);
     addAndMakeVisible (exportVarispeed);
 
+    exportPostFader.setToggleState (settingsFile->getBoolValue ("exportPostFader", true), juce::dontSendNotification);
+    exportPostFader.setColour (juce::ToggleButton::textColourId, Colours::text);
+    exportPostFader.setTooltip ("On: stems are the tracks as they sound in the mix (strip, fader and pan; all stereo). "
+                                "Off (pre-fader): stems stop after GAIN, LO CUT, EQ and COMP, with no fader or pan, "
+                                "and mono tracks export as mono files.");
+    exportPostFader.onClick = [this] { settingsFile->setValue ("exportPostFader", exportPostFader.getToggleState()); };
+    exportPostFader.setWantsKeyboardFocus (false);
+    addAndMakeVisible (exportPostFader);
+
     setWantsKeyboardFocus (true);
     setSize (1440, 800);
 
@@ -1629,7 +1689,7 @@ void MainComponent::exportStems()
         juce::StringArray names;
         for (auto& n : uiState.trackNames)
             names.add (n);
-        auto result = engine.exportStems (folder, exportVarispeed.getToggleState(), names);
+        auto result = engine.exportStems (folder, exportVarispeed.getToggleState(), names, exportPostFader.getToggleState());
         if (result.failed())
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Export failed", result.getErrorMessage());
         else
@@ -1986,11 +2046,12 @@ void MainComponent::resized()
     rack.setBounds (r.removeFromLeft (250));
 
     // export + audio settings live at the foot of the rack
-    rack.setFooterHeight (140);
+    rack.setFooterHeight (166);
     auto footer = rack.getFooterArea() + rack.getPosition();
     monitorInputs.setBounds (footer.removeFromTop (26));
     footer.removeFromTop (10);
     exportVarispeed.setBounds (footer.removeFromTop (26));
+    exportPostFader.setBounds (footer.removeFromTop (26));
     footer.removeFromTop (6);
     exportButton.setBounds (footer.removeFromTop (30));
     footer.removeFromTop (8);

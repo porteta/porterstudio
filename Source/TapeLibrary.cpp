@@ -180,6 +180,7 @@ juce::var TapeLibrary::buildSettings (TapeEngine& e, const UiState& ui) const
         to->setProperty ("name", ui.trackNames[(size_t) t]);
         to->setProperty ("gain", tr.gainDb.load());
         to->setProperty ("tone", tr.tone.load());
+        to->setProperty ("tonePivot", tr.tonePivot.load());
         to->setProperty ("loCut", tr.loCut.load());
         to->setProperty ("comp", tr.comp.load());
         trackList.add (juce::var (to));
@@ -292,6 +293,7 @@ juce::Result TapeLibrary::load (TapeEngine& e, const juce::File& folder, UiState
             ui.trackNames[(size_t) t] = getOr (to, "name", juce::String()).toString();
             tr.gainDb = (float) juce::jlimit (-20.0, 20.0, (double) getOr (to, "gain", 0.0));
             tr.tone = (float) juce::jlimit (-1.0, 1.0, (double) getOr (to, "tone", 0.0));
+            tr.tonePivot = juce::jlimit (0, 2, (int) getOr (to, "tonePivot", 1));
             tr.loCut = (bool) getOr (to, "loCut", false);
             tr.comp = (float) juce::jlimit (0.0, 1.0, (double) getOr (to, "comp", 0.0));
         }

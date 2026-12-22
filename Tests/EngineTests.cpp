@@ -1051,12 +1051,132 @@ int main()
             ok &= check ("lo cut: then removes DC", std::abs (prev), 0.0, 0.001);
         }
 
-        s = flat;
-        s.comp = 1.0f;
-        const double loud = toneGainDb (s, 440.0, 0.7f), quiet = toneGainDb (s, 440.0, 0.0316f);
-        // 27 dB apart going in; with the comp all the way up they come out much closer
-        ok &= check ("comp: squeezes a 27 dB difference (dB apart)", 27.0 + loud - quiet, 10.0, 4.0);
-        ok &= check ("comp: quiet parts come up with the makeup (dB)", quiet, 12.5, 1.0);
+        // first-order tilt: matches the analogue curve g (s + w0/g) / (s + w0 g), with the pivot at 0 dB
+        for (int pivot = 0; pivot < 3; ++pivot)
+        {
+            s = flat;
+            s.tone = 1.0f;
+            s.tonePivot = pivot;
+            const double f0 = ChannelSettings::tiltPivots[(size_t) pivot], g = std::pow (10.0, 6.0 / 20.0);
+            double worst = 0.0;
+            for (double hz : { 100.0, 200.0, 400.0, 800.0, 1600.0, 3200.0 })
+            {
+                const double w = hz / f0;
+                const double want = 20.0 * std::log10 (g * std::sqrt (w * w + 1.0 / (g * g)) / std::sqrt (w * w + g * g));
+                worst = std::max (worst, std::abs (toneGainDb (s, hz) - want));
+            }
+            ok &= check ("eq: gentle first-order tilt at each pivot (worst dB off)", worst, 0.0, 0.25);
+            ok &= check ("eq: the pivot itself is unchanged (dB)", toneGainDb (s, f0), 0.0, 0.05);
+        }
+    }
+
+    {
+        // COMP. Test material: drum-like hits at uneven levels, a quiet section, then a loud one.
+        const int n = (int) (12 * fs);
+        std::vector<float> material ((size_t) n);
+        juce::Random rng (7);
+        const float levels[] = { 1.0f, 0.35f, 0.7f, 0.2f, 0.9f, 0.5f, 0.25f, 0.8f };
+        for (int hit = 0; hit < 48; ++hit)
+        {
+            const int start = hit * (int) (0.25 * fs);
+            const float section = start < 4 * fs ? 1.0f : (start < 8 * fs ? 0.15f : 0.6f);
+            const float amp = 0.5f * levels[hit % 8] * section;
+            for (int i = 0; i < (int) (0.24 * fs) && start + i < n; ++i)
+            {
+                const double t = i / fs;
+                material[(size_t) (start + i)] = amp * (float) std::exp (-t / 0.07)
+                    * (0.7f * (float) std::sin (juce::MathConstants<double>::twoPi * 180.0 * t) + 0.3f * (rng.nextFloat() * 2.0f - 1.0f));
+            }
+        }
+        const auto profile = ChannelDsp::analyse (material.data(), nullptr, n, fs);
+
+        // render through the channel; returns overall RMS dB (non-silent) and per-section RMS dB
+        struct Result { double overall, loud, quiet; };
+        auto render = [&] (float comp, float gainDb)
+        {
+            ChannelDsp d;
+            d.prepare (fs);
+            ChannelSettings cs;
+            cs.comp = comp;
+            cs.gainDb = gainDb;
+            cs.compRefDb = profile.refDb;
+            cs.compMakeupDb = profile.makeupFor (comp);
+            d.setSettings (cs, true);
+            double all = 0.0, loud = 0.0, quiet = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                float l = material[(size_t) i], r = l;
+                d.process (l, r);
+                const double sq = (double) l * l;
+                all += sq;
+                if (i < 4 * fs) loud += sq; else if (i < 8 * fs) quiet += sq;
+            }
+            return Result { 10.0 * std::log10 (all / n), 10.0 * std::log10 (loud / (4 * fs)), 10.0 * std::log10 (quiet / (4 * fs)) };
+        };
+
+        const auto off = render (0.0f, 0.0f);
+        double worstLevel = 0.0;
+        for (float c : { 0.1f, 0.25f, 0.5f, 0.75f, 1.0f })
+        {
+            const double change = render (c, 0.0f).overall - off.overall;
+            std::printf ("     (COMP %3.0f%%: level %+.2f dB, makeup %.1f dB)\n", c * 100.0, change, profile.makeupFor (c));
+            worstLevel = std::max (worstLevel, std::abs (change));
+        }
+        ok &= check ("comp: level stays put across the knob (worst dB change)", worstLevel, 0.0, 0.5);
+
+        {
+            // measuring a long stereo track is quick enough for the background analyser
+            const int len = (int) (300 * fs);
+            std::vector<float> l ((size_t) len), r ((size_t) len);
+            for (int i = 0; i < len; ++i)
+                l[(size_t) i] = r[(size_t) i] = material[(size_t) (i % n)];
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            ChannelDsp::analyse (l.data(), r.data(), len, fs);
+            const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            std::printf ("     (measuring a 5 min stereo track for COMP: %.0f ms)\n", ms);
+            ok &= check ("comp: measuring 5 min of stereo under 2 s", ms < 2000.0 ? 1.0 : 0.0, 1.0, 0.0);
+        }
+
+        const auto full = render (1.0f, 0.0f), half = render (0.5f, 0.0f);
+        const double spreadOff = off.loud - off.quiet, spreadHalf = half.loud - half.quiet, spreadFull = full.loud - full.quiet;
+        ok &= check ("comp: half way evens out the sections (dB less spread)", spreadOff - spreadHalf, 6.0, 4.0);
+        ok &= check ("comp: full evens them out more (dB less spread)", spreadOff - spreadFull, 11.0, 5.0);
+        ok &= check ("comp: ... more than half way does", spreadFull < spreadHalf ? 1.0 : 0.0, 1.0, 0.0);
+
+        // GAIN in front doesn't change how hard it works: everything is just 10 dB up
+        const auto hot = render (0.75f, 10.0f), normal = render (0.75f, 0.0f);
+        ok &= check ("comp: GAIN just raises the level (dB)", hot.overall - normal.overall, 10.0, 0.1);
+        ok &= check ("comp: ... with the same squeeze (dB spread difference)", (hot.loud - hot.quiet) - (normal.loud - normal.quiet), 0.0, 0.1);
+
+        // program-dependent release: back to 3 dB of reduction much sooner after a short burst
+        // than after holding a long passage down
+        auto recoveryMs = [&] (double burstSeconds)
+        {
+            ChannelDsp d;
+            d.prepare (fs);
+            ChannelSettings cs;
+            cs.comp = 1.0f;
+            cs.compRefDb = -30.0f;
+            d.setSettings (cs, true);
+            const int burst = (int) (burstSeconds * fs);
+            for (int i = 0; i < burst; ++i)
+            {
+                float l = 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 200.0 * i / fs), r = l;
+                d.process (l, r);
+            }
+            for (int i = 0; i < (int) (4 * fs); ++i)
+            {
+                float l = 0.001f * (float) std::sin (juce::MathConstants<double>::twoPi * 200.0 * i / fs), r = l;
+                d.process (l, r);
+                if (d.getGainReductionDb() < 3.0f)
+                    return 1000.0 * i / fs;
+            }
+            return 4000.0;
+        };
+        const double afterShort = recoveryMs (0.05), afterLong = recoveryMs (3.0);
+        ok &= check ("comp: recovers fast after a short burst (under 400 ms)", afterShort < 400.0 ? 1.0 : 0.0, 1.0, 0.0);
+        ok &= check ("comp: recovers slowly after a long passage (at least 5x slower)", afterLong / afterShort >= 5.0 ? 1.0 : 0.0, 1.0, 0.0);
+        std::printf ("     (recovery: %.0f ms after a burst, %.0f ms after a long passage)\n", afterShort, afterLong);
     }
 
     {
@@ -1129,6 +1249,48 @@ int main()
             ok &= check ("stems: (the low cut really cut)", cutDb, -12.0, 2.0);
             ok &= check ("stems: pan applied", b.getMagnitude (1, 24000, 24000), 0.0, 1.0e-4);
         }
+        folder.deleteRecursively();
+
+        // pre-fader: through the strip, but no fader or pan, and a mono track stays mono
+        const auto pre = e.exportStems (folder, false, {}, false);
+        files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        ok &= check ("stems pre-fader: exported", pre.wasOk() && files.size() == 1 ? 1.0 : 0.0, 1.0, 0.0);
+        if (files.size() == 1)
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (files[0]));
+            juce::AudioBuffer<float> b ((int) reader->numChannels, (int) reader->lengthInSamples);
+            reader->read (&b, 0, b.getNumSamples(), 0, true, true);
+            ok &= check ("stems pre-fader: mono track is a mono file", (double) reader->numChannels, 1.0, 0.0);
+            ok &= check ("stems pre-fader: strip applied, no fader (peak)", b.getMagnitude (0, 24000, 24000),
+                         0.25 * std::pow (10.0, cutDb / 20.0), 0.003);
+        }
+        folder.deleteRecursively();
+
+        // a stereo track pre-fader stays stereo, and its balance isn't applied
+        TapeEngine s2;
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < (int) fs; ++i)
+                s2.trackData (0, ch)[i] = 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / fs);
+        s2.setTrackStereo (0, true);
+        s2.setTrackExtent (0, (int64_t) fs);
+        s2.track (0).pan = -1.0f;
+        s2.track (0).level = 0.3f;
+        s2.exportStems (folder, false, {}, false);
+        files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        if (files.size() == 1)
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (files[0]));
+            juce::AudioBuffer<float> b ((int) reader->numChannels, (int) reader->lengthInSamples);
+            reader->read (&b, 0, b.getNumSamples(), 0, true, true);
+            ok &= check ("stems pre-fader: stereo track is stereo", (double) reader->numChannels, 2.0, 0.0);
+            ok &= check ("stems pre-fader: right side not balanced away", b.getMagnitude (1, 24000, 24000), 0.2, 0.002);
+        }
+        else
+            ok &= check ("stems pre-fader: stereo exported", 0.0, 1.0, 0.0);
         folder.deleteRecursively();
     }
 

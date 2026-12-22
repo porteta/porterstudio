@@ -300,6 +300,7 @@ void TapeEngine::resetMixer()
         tr.level = 0.8f;
         tr.pan = 0.0f;
         tr.tone = 0.0f;
+        tr.tonePivot = 1;
         tr.gainDb = 0.0f;
         tr.loCut = false;
         tr.comp = 0.0f;
@@ -711,7 +712,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
 }
 
 //==============================================================================
-juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames)
+juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames,
+                                      bool postFader)
 {
     // Every stem gets the same length, so they line up when dropped into a DAW at bar 1.
     const auto length = highWater.load();
@@ -730,8 +732,9 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
     juce::AudioBuffer<float> buffer (2, chunk);
     int written = 0;
 
-    // Each stem is the track as it sounds in the mix: through its EQ and compressor, at its fader
+    // Post-fader, each stem is the track as it sounds in the mix: through its strip, at its fader
     // level and pan (so every stem is stereo, and the stems add up to the mix before MASTER).
+    // Pre-fader stops after the strip, and keeps mono tracks mono.
     for (int t = 0; t < numTracks; ++t)
     {
         if (! trackHasAudio (t))
@@ -739,9 +742,11 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
 
         const auto& tr = tracks[(size_t) t];
         const bool stereo = tr.stereo.load();
-        const float level = tr.level.load();
+        const float level = postFader ? tr.level.load() : 1.0f;
         float gainL = 1.0f, gainR = 1.0f;
-        panGains (tr.pan.load(), stereo, gainL, gainR);
+        if (postFader)
+            panGains (tr.pan.load(), stereo, gainL, gainR);
+        const int channels = postFader || stereo ? 2 : 1;
         ChannelDsp dsp;
         dsp.prepare (tapeRate);
         dsp.setSettings (tr.settings(), true);
@@ -756,7 +761,7 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
 
         auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
                                                        .withSampleRate (tapeRate)
-                                                       .withNumChannels (2)
+                                                       .withNumChannels (channels)
                                                        .withBitsPerSample (24));
         if (writer == nullptr)
             return juce::Result::fail ("Couldn't create a WAV writer.");
@@ -778,7 +783,7 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
                 wr[i] = (stereo ? r : l) * level * gainR;
             }
 
-            juce::AudioBuffer<float> view (buffer.getArrayOfWritePointers(), 2, n);
+            juce::AudioBuffer<float> view (buffer.getArrayOfWritePointers(), channels, n);
             writer->writeFromAudioSampleBuffer (view, 0, n);
         }
         ++written;

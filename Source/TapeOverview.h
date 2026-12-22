@@ -59,6 +59,11 @@ private:
     void run() override;
     std::vector<TapeOverview::Source> sources() const;
     void publish (std::shared_ptr<const TapeOverview>);
+    // Measures tracks whose audio changed for their compressors (see ChannelDsp::analyse).
+    // Returns false if cancelled part way.
+    bool measureForCompressors (const std::function<bool()>& cancelled = {});
+    std::array<uint32_t, TapeEngine::numTracks> measuredGeneration {};
+    std::array<int64_t, TapeEngine::numTracks> measuredExtent {};
 
     TapeEngine& engine;
     struct Signature

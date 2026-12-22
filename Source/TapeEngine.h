@@ -37,15 +37,31 @@ public:
         std::atomic<float> level { 0.8f }, pan { 0.0f };   // pan acts as balance on stereo tracks
         // playback gain, tone, low cut and compressor (see ChannelDsp): dB, -1..1, 0..1, on/off
         std::atomic<float> gainDb { 0.0f }, tone { 0.0f }, comp { 0.0f };
+        std::atomic<int> tonePivot { 1 };                   // EQ pivot: 0 low, 1 mid, 2 high
         std::atomic<bool> loCut { false };
+        // the compressor's measurement of this track (see CompProfile), from the tape analyser
+        std::atomic<float> compRefDb { -18.0f };
+        std::array<std::atomic<float>, CompProfile::steps> compMakeupDb {};
+        void setCompProfile (const CompProfile& p)
+        {
+            for (size_t i = 0; i < compMakeupDb.size(); ++i)
+                compMakeupDb[i] = p.makeupDb[i];
+            compRefDb = p.refDb;
+        }
         std::atomic<float> gainReduction { 0.0f };          // dB, published by the audio thread
         ChannelSettings settings() const
         {
             ChannelSettings s;
             s.gainDb = gainDb.load();
             s.tone = tone.load();
+            s.tonePivot = tonePivot.load();
             s.loCut = loCut.load();
             s.comp = comp.load();
+            s.compRefDb = compRefDb.load();
+            const float x = juce::jlimit (0.0f, 1.0f, s.comp) * (float) (CompProfile::steps - 1);
+            const int i = juce::jmin (CompProfile::steps - 2, (int) x);
+            const float m0 = compMakeupDb[(size_t) i].load(), m1 = compMakeupDb[(size_t) i + 1].load();
+            s.compMakeupDb = m0 + (m1 - m0) * (x - (float) i);
             return s;
         }
         std::atomic<float> peak[2] { 0.0f, 0.0f };
@@ -150,8 +166,12 @@ public:
     int64_t getLoopInSample() const                 { return loopIn.load(); }
     int64_t getLoopOutSample() const                { return loopOut.load(); }
     bool isFullyStopped() const { return mode == Mode::stopped && publishedSpeed.load() == 0.0; }
-    // trackNames (optional) go into the file names, e.g. "... - 2 Vocals.wav"
-    juce::Result exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames = {});
+    // trackNames (optional) go into the file names, e.g. "... - 2 Vocals.wav".
+    // Post-fader stems are the tracks as they sound in the mix (strip, fader and pan: always
+    // stereo, and they add up to the mix). Pre-fader stems stop after the strip (GAIN, LO CUT, EQ,
+    // COMP): no fader or pan, and mono tracks come out as mono files.
+    juce::Result exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames = {},
+                              bool postFader = true);
 
     // AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
