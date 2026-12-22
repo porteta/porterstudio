@@ -48,7 +48,9 @@ Engine tests: `cmake --build build --target EngineTests && ./build/EngineTests_a
 - Export Stems writes a 24-bit stereo WAV for each recorded track, all the same length, optionally at the current pitch, for dragging into a DAW. Each stem is the track as it sounds in the mix: through its GAIN, LO CUT, EQ and COMP, at its fader level and pan, so the stems add up to the mix (before MASTER). Mute and solo are ignored, so every recorded track exports.
 
 ## Tapes
-The rack on the left is your tape library, one tape per song idea. Click a tape to swap it in; the current tape is saved first. Track names (double-click the name under a track number) are saved with the tape and used in exported stem file names. Double-click to rename, right-click to duplicate or move to the Trash.
+The rack on the left is your tape library, one tape per song idea. Click a tape to swap it in; the current tape is saved first. Track names (double-click the name under a track number) are saved with the tape and used in exported stem file names. Double-click to rename, right-click (or Cmd-click) to duplicate or move to the Trash.
+
+To start new tapes from your usual setup, right-click a tape set up the way you like and choose **Use as Default for New Tapes**. New tapes then get its track names, mono/stereo, inputs and mixer (fader, pan, GAIN, EQ, COMP, LO CUT, mute, solo), the click settings, and S-O-S and KEEP, but not its audio, pitch, loop points, counter zero, position or reverse. **Reset New Tape Default** goes back to the built-in defaults. The default is kept in `New Tape Default.json` in the Tapes folder. The master level and SNAP TO HITS are app-wide already.
 
 Tapes live in `~/Music/PorterStudio/Tapes/`. Each one is a folder with `tape.json` (name, track names, mixer, pitch, loop, counter) and one 32-bit float WAV per recorded track. The tape autosaves every couple of seconds while stopped, on swap and on quit. Set `PORTERSTUDIO_LIBRARY=/some/folder` to use a different library.
 

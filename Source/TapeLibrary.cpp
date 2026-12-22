@@ -68,11 +68,32 @@ juce::File TapeLibrary::createTape (const juce::String& name)
     folder.createDirectory();
 
     auto* obj = new juce::DynamicObject();
+    if (hasNewTapeDefault())
+        if (const auto preset = juce::JSON::parse (newTapeDefaultFile()); auto* p = preset.getDynamicObject())
+            for (const auto& prop : p->getProperties())
+                obj->setProperty (prop.name, prop.value);
     obj->setProperty ("name", name);
     obj->setProperty ("created", now.toMilliseconds());
     obj->setProperty ("modified", now.toMilliseconds());
     folder.getChildFile (jsonName).replaceWithText (toJson (juce::var (obj)));
     return folder;
+}
+
+juce::Result TapeLibrary::setNewTapeDefault (const juce::File& tapeFolder, TapeEngine& e, const UiState& ui)
+{
+    // the loaded tape's settings come from the machine (they may not be saved yet)
+    const auto settings = tapeFolder == loaded ? buildSettings (e, ui) : readJson (tapeFolder);
+    if (settings.getDynamicObject() == nullptr)
+        return juce::Result::fail ("Couldn't read that tape's settings.");
+
+    auto* preset = new juce::DynamicObject();
+    for (auto key : { "tracks", "click", "soundOnSound", "keep" })
+        if (settings.hasProperty (key))
+            preset->setProperty (key, settings[key]);
+
+    if (! newTapeDefaultFile().replaceWithText (toJson (juce::var (preset))))
+        return juce::Result::fail ("Couldn't write " + newTapeDefaultFile().getFullPathName());
+    return juce::Result::ok();
 }
 
 juce::Result TapeLibrary::renameTape (const juce::File& folder, const juce::String& newName)

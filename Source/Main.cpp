@@ -3,6 +3,7 @@
 #include <typeinfo>
 #include "MainComponent.h"
 #include "PortaLookAndFeel.h"
+#include "AppIcon.h"
 #include "CalibrationDialog.h"
 
 class PorterStudioApplication : public juce::JUCEApplication
@@ -12,7 +13,7 @@ public:
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override          { return isSnapshotRun(); }
 
-    static bool isSnapshotRun() { return getCommandLineParameters().contains ("--snapshot"); }
+    static bool isSnapshotRun() { return getCommandLineParameters().contains ("--snapshot") || getCommandLineParameters().contains ("--render-icon"); }
 
     void initialise (const juce::String&) override
     {
@@ -37,6 +38,26 @@ public:
                 CalibrationDialog dialog (engine, nullptr, 0, nullptr);
                 dialog.showStepForSnapshot (step, withResult);
                 auto image = dialog.createComponentSnapshot (dialog.getLocalBounds(), true, 2.0f);
+                out.deleteFile();
+                juce::FileOutputStream stream (out);
+                juce::PNGImageFormat().writeImageToStream (image, stream);
+                quit();
+            });
+            return;
+        }
+
+        // Dev aid: `PorterStudio --render-icon out.png` draws the app icon at 1024 px.
+        if (getCommandLineParameterArray().contains ("--render-icon"))
+        {
+            auto args = getCommandLineParameterArray();
+            auto out = juce::File::getCurrentWorkingDirectory().getChildFile (args[args.indexOf ("--render-icon") + 1]);
+            juce::Timer::callAfterDelay (100, [out]
+            {
+                juce::Image image (juce::Image::ARGB, 1024, 1024, true);
+                {
+                    juce::Graphics g (image);
+                    AppIcon::draw (g, 1024.0f);
+                }
                 out.deleteFile();
                 juce::FileOutputStream stream (out);
                 juce::PNGImageFormat().writeImageToStream (image, stream);

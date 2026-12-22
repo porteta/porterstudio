@@ -1257,6 +1257,15 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     settingsFile = std::make_unique<juce::PropertiesFile> (opts);
 
     rack.onFlip      = [this] { requestFlip(); };
+    rack.hasDefault  = [this] { return library.hasNewTapeDefault(); };
+    rack.onResetDefault = [this] { library.clearNewTapeDefault(); };
+    rack.onMakeDefault  = [this] (const juce::File& folder)
+    {
+        const auto result = library.setNewTapeDefault (folder, engine, uiState);
+        if (result.failed())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't set the default",
+                                                    result.getErrorMessage());
+    };
     rack.onLoad      = [this] (const juce::File& f) { switchToTape (f); };
     rack.onNew       = [this] { newTape(); };
     rack.onRename    = [this] (const juce::File& f) { renameTape (f); };

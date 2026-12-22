@@ -26,6 +26,7 @@ juce_add_gui_app(PorterStudio
     PRODUCT_NAME "PorterStudio"
     COMPANY_NAME "local"
     BUNDLE_ID com.local.porterstudio
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/AppIcon.png"   # drawn by Source/AppIcon.h (--render-icon)
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "PorterStudio records from your audio interface.")
 

@@ -38,6 +38,13 @@ public:
     juce::File duplicateTape (const juce::File& folder);
     juce::Result deleteTape (const juce::File& folder);   // moves to the Trash
 
+    // The setup new tapes start from: a tape's tracks (names, mono/stereo, inputs, mixer), click,
+    // S-O-S and KEEP, without its audio or anything tied to a recording (pitch, loop, counter
+    // zero, position, reverse). Without one, new tapes start from the built-in defaults.
+    juce::Result setNewTapeDefault (const juce::File& tapeFolder, TapeEngine&, const UiState&);
+    void clearNewTapeDefault()           { newTapeDefaultFile().deleteFile(); }
+    bool hasNewTapeDefault() const       { return newTapeDefaultFile().existsAsFile(); }
+
     // The tape currently in the machine. save() only rewrites what changed since the
     // last load/save: track audio by generation, settings by content.
     juce::Result load (TapeEngine&, const juce::File& folder, UiState&);
@@ -49,6 +56,7 @@ private:
     juce::var buildSettings (TapeEngine&, const UiState&) const;
     static juce::var readJson (const juce::File& folder);
     static juce::File trackFile (const juce::File& folder, int track);
+    juce::File newTapeDefaultFile() const { return root.getChildFile ("New Tape Default.json"); }
 
     juce::File root, loaded;
     std::array<uint32_t, TapeEngine::numTracks> savedGenerations {};

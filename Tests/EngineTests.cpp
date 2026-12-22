@@ -309,6 +309,64 @@ int main()
     }
 
     {
+        // New tape default: a tape's setup carries to new tapes; its audio and recording state don't.
+        juce::TemporaryFile tempRoot;
+        TapeLibrary lib (tempRoot.getFile());
+        auto source = lib.createTape ("Setup");
+        TapeEngine a;
+        TapeLibrary::UiState ui;
+        lib.load (a, source, ui);
+        a.setTrackStereo (1, true);
+        a.track (1).inputChannel = 4;
+        a.track (1).level = 0.4f;
+        a.track (1).tone = -0.3f;
+        a.track (1).loCut = true;
+        a.track (3).gainDb = 6.0f;
+        ui.trackNames[1] = "Keys";
+        a.metronome.enabled = true;
+        a.metronome.bpm = 87.0;
+        a.metronome.groove = 3;
+        a.soundOnSound = true;
+        a.setVarispeed (0.1);
+        a.setLoopPoints (48000, 96000);
+        a.setLoopEnabled (true);
+        auto* d = a.trackData (0, 0);
+        for (int i = 0; i < 4800; ++i) d[i] = 0.5f;
+        a.setTrackExtent (0, 4799);
+
+        ok &= check ("default: none to start with", lib.hasNewTapeDefault() ? 1 : 0, 0, 0);
+        ok &= check ("default: set from the loaded tape (unsaved)", lib.setNewTapeDefault (source, a, ui).wasOk() ? 1 : 0, 1, 0);
+        auto fresh = lib.createTape ("Next song");
+        TapeEngine b;
+        TapeLibrary::UiState ui2;
+        lib.load (b, fresh, ui2);
+        ok &= check ("default: new tape keeps its own name", TapeLibrary::readInfo (fresh).name == "Next song" ? 1 : 0, 1, 0);
+        ok &= check ("default: stereo track", b.track (1).stereo.load() ? 1 : 0, 1, 0);
+        ok &= check ("default: input", b.track (1).inputChannel.load(), 4, 0);
+        ok &= check ("default: fader", b.track (1).level.load(), 0.4, 1e-6);
+        ok &= check ("default: EQ", b.track (1).tone.load(), -0.3, 1e-6);
+        ok &= check ("default: lo cut", b.track (1).loCut.load() ? 1 : 0, 1, 0);
+        ok &= check ("default: gain", b.track (3).gainDb.load(), 6.0, 1e-6);
+        ok &= check ("default: track name", ui2.trackNames[1] == "Keys" ? 1 : 0, 1, 0);
+        ok &= check ("default: click on", b.metronome.enabled.load() ? 1 : 0, 1, 0);
+        ok &= check ("default: click bpm", b.metronome.bpm.load(), 87.0, 1e-9);
+        ok &= check ("default: groove", b.metronome.groove.load(), 3, 0);
+        ok &= check ("default: S-O-S", b.soundOnSound.load() ? 1 : 0, 1, 0);
+        ok &= check ("default: no audio", b.trackHasAudio (0) ? 1 : 0, 0, 0);
+        ok &= check ("default: pitch not carried", b.getVarispeed(), 0.0, 0.0);
+        ok &= check ("default: loop not carried", b.hasLoopIn() || b.isLoopEnabled() ? 1 : 0, 0, 0);
+
+        lib.clearNewTapeDefault();
+        auto plain = lib.createTape ("Plain");
+        TapeEngine c;
+        TapeLibrary::UiState ui3;
+        lib.load (c, plain, ui3);
+        ok &= check ("default: reset gives built-in defaults", c.track (1).stereo.load() || c.metronome.enabled.load() ? 1 : 0, 0, 0);
+        ok &= check ("default: the default file isn't listed as a tape", lib.listTapes().size(), 3, 0);
+        tempRoot.getFile().deleteRecursively();
+    }
+
+    {
         // Armed track: input shows on the meter but only reaches the output with monitoring on.
         TapeEngine e;
         e.track (0).armed = true;

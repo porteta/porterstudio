@@ -18,8 +18,9 @@ public:
     void setFooterHeight (int h) { footerHeight = h; resized(); }
     juce::Rectangle<int> getFooterArea() const { return getLocalBounds().reduced (10).removeFromBottom (footerHeight); }
 
-    std::function<void (const juce::File&)> onLoad, onRename, onDuplicate, onDelete;
-    std::function<void()> onNew, onFlip;
+    std::function<void (const juce::File&)> onLoad, onRename, onDuplicate, onDelete, onMakeDefault;
+    std::function<void()> onNew, onFlip, onResetDefault;
+    std::function<bool()> hasDefault;
 
     void paint (juce::Graphics&) override;
     void resized() override;

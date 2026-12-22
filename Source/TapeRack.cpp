@@ -150,6 +150,10 @@ void TapeRack::listBoxItemClicked (int row, const juce::MouseEvent& e)
         menu.addItem ("Rename...",  [this, folder] { if (onRename) onRename (folder); });
         menu.addItem ("Duplicate",  [this, folder] { if (onDuplicate) onDuplicate (folder); });
         menu.addSeparator();
+        menu.addItem ("Use as Default for New Tapes", [this, folder] { if (onMakeDefault) onMakeDefault (folder); });
+        menu.addItem ("Reset New Tape Default", hasDefault != nullptr && hasDefault(),
+                      false, [this] { if (onResetDefault) onResetDefault(); });
+        menu.addSeparator();
         menu.addItem ("Move to Trash...", [this, folder] { if (onDelete) onDelete (folder); });
         menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
         return;
