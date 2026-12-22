@@ -12,7 +12,7 @@ namespace Porta
     const juce::Colour text      { 0xffeef1f3 };
     const juce::Colour textDim   { 0xffc0c8cf };
 
-    const juce::Colour knobRed    { 0xffdc5d5b };   // trim
+    const juce::Colour knobRed    { 0xffdc5d5b };   // trim / channel gain
     const juce::Colour knobBlue   { 0xff8ba7cd };   // EQ high/low
     const juce::Colour knobPurple { 0xffa770c1 };   // EQ mid
     const juce::Colour knobTeal   { 0xff75afcb };   // effect send
@@ -39,6 +39,7 @@ namespace Porta
     const juce::Colour ledGreen { 0xff5ad66b };
     const juce::Colour ledRed   { 0xffff3b2f };
     const juce::Colour ledAmber { 0xffffa640 };
+    const juce::Colour ledYellow { 0xffffe14d };
 
     // Buttons with this property get a hardware-style LED that lights when toggled on,
     // instead of changing colour.

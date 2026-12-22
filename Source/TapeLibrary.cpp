@@ -151,12 +151,12 @@ juce::var TapeLibrary::buildSettings (TapeEngine& e, const UiState& ui) const
         to->setProperty ("level", tr.level.load());
         to->setProperty ("pan", tr.pan.load());
         to->setProperty ("muted", tr.muted.load());
+        to->setProperty ("soloed", tr.soloed.load());
         to->setProperty ("input", tr.inputChannel.load());
         to->setProperty ("name", ui.trackNames[(size_t) t]);
-        to->setProperty ("eqLo", tr.eqLo.load());
-        to->setProperty ("eqMid", tr.eqMid.load());
-        to->setProperty ("eqMidHz", tr.eqMidHz.load());
-        to->setProperty ("eqHi", tr.eqHi.load());
+        to->setProperty ("gain", tr.gainDb.load());
+        to->setProperty ("tone", tr.tone.load());
+        to->setProperty ("loCut", tr.loCut.load());
         to->setProperty ("comp", tr.comp.load());
         trackList.add (juce::var (to));
     }
@@ -263,12 +263,12 @@ juce::Result TapeLibrary::load (TapeEngine& e, const juce::File& folder, UiState
             tr.level = (float) (double) getOr (to, "level", 0.8);
             tr.pan = (float) (double) getOr (to, "pan", 0.0);
             tr.muted = (bool) getOr (to, "muted", false);
+            tr.soloed = (bool) getOr (to, "soloed", false);
             tr.inputChannel = (int) getOr (to, "input", t);
             ui.trackNames[(size_t) t] = getOr (to, "name", juce::String()).toString();
-            tr.eqLo = (float) juce::jlimit (-10.0, 10.0, (double) getOr (to, "eqLo", 0.0));
-            tr.eqMid = (float) juce::jlimit (-12.0, 12.0, (double) getOr (to, "eqMid", 0.0));
-            tr.eqMidHz = (float) juce::jlimit (250.0, 5000.0, (double) getOr (to, "eqMidHz", 1000.0));
-            tr.eqHi = (float) juce::jlimit (-10.0, 10.0, (double) getOr (to, "eqHi", 0.0));
+            tr.gainDb = (float) juce::jlimit (-20.0, 20.0, (double) getOr (to, "gain", 0.0));
+            tr.tone = (float) juce::jlimit (-1.0, 1.0, (double) getOr (to, "tone", 0.0));
+            tr.loCut = (bool) getOr (to, "loCut", false);
             tr.comp = (float) juce::jlimit (0.0, 1.0, (double) getOr (to, "comp", 0.0));
         }
     }

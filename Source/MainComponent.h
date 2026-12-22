@@ -57,14 +57,15 @@ private:
 
     juce::Label number, name;
     juce::ComboBox input;
-    juce::TextButton format { "MONO" }, arm { "REC" }, mute { "M" }, erase { "Erase" };
+    juce::TextButton format { "MONO" }, arm { "REC" }, mute { "M" }, solo { "S" }, erase { "Erase" };
     juce::StringArray inputNames;
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
     LevelMeter meter;
 
-    // playback EQ and compressor, in rows of two above the fader: HI LO / MID FREQ / COMP PAN
-    juce::Slider hi, lo, mid, midFreq, comp;
+    // playback tone, compressor and low cut above the fader: GAIN EQ / COMP PAN, then LO CUT
+    juce::Slider gain, eq, comp;
+    juce::TextButton loCut { "LO CUT" };
     std::vector<std::pair<juce::Slider*, juce::String>> knobLabels;
     juce::Rectangle<float> compLed;
     float shownReduction = 0.0f;

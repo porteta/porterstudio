@@ -254,13 +254,13 @@ void TapeEngine::resetMixer()
     {
         tr.armed = false;
         tr.muted = false;
+        tr.soloed = false;
         tr.stereo = false;
         tr.level = 0.8f;
         tr.pan = 0.0f;
-        tr.eqLo = 0.0f;
-        tr.eqMid = 0.0f;
-        tr.eqMidHz = 1000.0f;
-        tr.eqHi = 0.0f;
+        tr.tone = 0.0f;
+        tr.gainDb = 0.0f;
+        tr.loCut = false;
         tr.comp = 0.0f;
     }
     for (int t = 0; t < numTracks; ++t)
@@ -390,7 +390,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     struct Snap
     {
         float lvl, gL, gR, peak[2];
-        bool armed, muted, stereo, wrote;
+        bool armed, muted, soloed, stereo, wrote;
         const float* src[2];
         int64_t extent;
     };
@@ -405,6 +405,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         s.lvl    = tr.level.load();
         s.armed  = tr.armed.load();
         s.muted  = tr.muted.load();
+        s.soloed = tr.soloed.load();
         s.stereo = tr.stereo.load();
         s.extent = tr.extent.load();
 
@@ -415,6 +416,16 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         panGains (tr.pan.load(), s.stereo, s.gL, s.gR);
         channelDsp[(size_t) t].setSettings (tr.settings());
     }
+
+    // Solo: while any track is soloed, only soloed tracks play from tape (solo beats mute).
+    // Armed tracks' live input monitoring isn't affected, so you can solo a guide track and
+    // still hear what you're playing.
+    bool anySolo = false;
+    for (auto& s : sn)
+        anySolo = anySolo || s.soloed;
+    for (auto& s : sn)
+        s.muted = anySolo ? ! s.soloed : s.muted;
+    const bool soloing = anySolo;
 
     float outPk[2] { 0.0f, 0.0f };
     const int64_t hwAtStart = highWater.load();
@@ -483,6 +494,12 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
             {
                 busL += monL * s.lvl * s.gL;
                 busR += monR * s.lvl * s.gR;
+            }
+            else if (soloing && softwareMonitoring && s.armed && ! tr.muted.load (std::memory_order_relaxed))
+            {
+                // soloed out, but still hear the live input
+                busL += inL * s.lvl * s.gL;
+                busR += inR * s.lvl * s.gR;
             }
         }
 

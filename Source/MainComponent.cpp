@@ -988,7 +988,15 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
     mute.setClickingTogglesState (true);
     Porta::setLed (mute, Porta::ledAmber);
     mute.onClick = [this] { engine.track (index).muted = mute.getToggleState(); };
+    mute.setTooltip ("Mute this track");
     addAndMakeVisible (mute);
+
+    solo.setClickingTogglesState (true);
+    Porta::setLed (solo, Porta::ledYellow);
+    solo.onClick = [this] { engine.track (index).soloed = solo.getToggleState(); };
+    solo.setTooltip ("Solo: while any track is soloed, only soloed tracks play. "
+                     "Live input on armed tracks is still heard.");
+    addAndMakeVisible (solo);
 
     erase.onClick = [this]
     {
@@ -1025,28 +1033,33 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
         addAndMakeVisible (k);
         knobLabels.push_back ({ &k, label });
     };
-    auto db = [] (double v) { return (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; };
-    auto hz = [] (double v) { return v >= 1000.0 ? juce::String (v / 1000.0, 1) + " kHz" : juce::String ((int) v) + " Hz"; };
-
-    setUpKnob (hi, "HI", Porta::knobBlue, -ChannelSettings::shelfRangeDb, ChannelSettings::shelfRangeDb, 0.0, db,
-               "High EQ: shelf at 10 kHz, up to 10 dB of boost or cut (playback only)");
-    setUpKnob (lo, "LO", Porta::knobBlue, -ChannelSettings::shelfRangeDb, ChannelSettings::shelfRangeDb, 0.0, db,
-               "Low EQ: shelf at 100 Hz, up to 10 dB of boost or cut (playback only)");
-    setUpKnob (mid, "MID", Porta::knobPurple, -ChannelSettings::midRangeDb, ChannelSettings::midRangeDb, 0.0, db,
-               "Mid EQ: boost or cut at the FREQ setting, up to 12 dB (playback only)");
-    setUpKnob (midFreq, "FREQ", Porta::knobPurple, ChannelSettings::minMidHz, ChannelSettings::maxMidHz, 1000.0, hz,
-               "Mid EQ frequency: 250 Hz to 5 kHz");
-    midFreq.setSkewFactorFromMidPoint (std::sqrt ((double) ChannelSettings::minMidHz * ChannelSettings::maxMidHz));
+    setUpKnob (gain, "GAIN", Porta::knobRed, -ChannelSettings::gainRangeDb, ChannelSettings::gainRangeDb, 0.0,
+               [] (double v) { return std::abs (v) < 0.05 ? juce::String ("0 dB") : (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; },
+               "Gain: turn the track up or down before LO CUT, EQ and COMP, up to 20 dB either way. "
+               "Turning it up also works the compressor harder. Playback only.");
+    setUpKnob (eq, "EQ", Porta::knobBlue, -100.0, 100.0, 0.0,
+               [] (double v)
+               {
+                   if (std::abs (v) < 0.5) return juce::String ("Flat");
+                   return juce::String (v < 0.0 ? "Darker " : "Brighter ") + juce::String ((int) std::round (std::abs (v))) + "%";
+               },
+               "Tone: left for darker, right for brighter. It tilts the sound around 700 Hz, "
+               "up to 6 dB at each end (playback only)");
     setUpKnob (comp, "COMP", Porta::knobTeal, 0.0, 100.0, 0.0, [] (double v) { return juce::String ((int) v) + "%"; },
                "Compressor: turn up to even out the level (it adds gain back automatically). "
                "The light shows it working. Playback only.");
     knobLabels.push_back ({ &pan, "PAN" });
 
-    hi.onValueChange      = [this] { engine.track (index).eqHi = (float) hi.getValue(); };
-    lo.onValueChange      = [this] { engine.track (index).eqLo = (float) lo.getValue(); };
-    mid.onValueChange     = [this] { engine.track (index).eqMid = (float) mid.getValue(); };
-    midFreq.onValueChange = [this] { engine.track (index).eqMidHz = (float) midFreq.getValue(); };
-    comp.onValueChange    = [this] { engine.track (index).comp = (float) (comp.getValue() / 100.0); };
+    gain.onValueChange = [this] { engine.track (index).gainDb = (float) gain.getValue(); };
+    eq.onValueChange   = [this] { engine.track (index).tone = (float) (eq.getValue() / 100.0); };
+    comp.onValueChange = [this] { engine.track (index).comp = (float) (comp.getValue() / 100.0); };
+
+    loCut.setClickingTogglesState (true);
+    Porta::setLed (loCut, Porta::ledGreen);
+    loCut.setToggleState (tr.loCut.load(), juce::dontSendNotification);
+    loCut.setTooltip ("Low cut: removes rumble and boom below 80 Hz (playback only)");
+    loCut.onClick = [this] { engine.track (index).loCut = loCut.getToggleState(); };
+    addAndMakeVisible (loCut);
     addAndMakeVisible (pan);
 
     fader.setRange (0.0, 1.0);
@@ -1120,12 +1133,12 @@ void ChannelStrip::syncFromEngine()
     auto& tr = engine.track (index);
     fader.setValue (tr.level.load(), juce::dontSendNotification);
     pan.setValue (tr.pan.load(), juce::dontSendNotification);
-    hi.setValue (tr.eqHi.load(), juce::dontSendNotification);
-    lo.setValue (tr.eqLo.load(), juce::dontSendNotification);
-    mid.setValue (tr.eqMid.load(), juce::dontSendNotification);
-    midFreq.setValue (tr.eqMidHz.load(), juce::dontSendNotification);
+    gain.setValue (tr.gainDb.load(), juce::dontSendNotification);
+    eq.setValue (tr.tone.load() * 100.0, juce::dontSendNotification);
+    loCut.setToggleState (tr.loCut.load(), juce::dontSendNotification);
     comp.setValue (tr.comp.load() * 100.0, juce::dontSendNotification);
     mute.setToggleState (tr.muted.load(), juce::dontSendNotification);
+    solo.setToggleState (tr.soloed.load(), juce::dontSendNotification);
     format.setToggleState (tr.stereo.load(), juce::dontSendNotification);
     format.setButtonText (tr.stereo.load() ? "STEREO" : "MONO");
     rebuildInputMenu();
@@ -1209,18 +1222,25 @@ void ChannelStrip::resized()
     r.removeFromTop (8);
     arm.setBounds (r.removeFromTop (30));
     r.removeFromTop (6);
-    // three rows of two knobs, each with a caption underneath
-    for (auto [left, right] : { std::pair { &hi, &lo }, std::pair { &mid, &midFreq }, std::pair { &comp, &pan } })
+    // GAIN EQ / COMP PAN in two rows, each knob with a caption underneath, then LO CUT across the strip
+    for (auto [left, right] : { std::pair { &gain, &eq }, std::pair { &comp, &pan } })
     {
         auto row = r.removeFromTop (48);
         auto knobs = row.withTrimmedBottom (12);
-        left->setBounds (knobs.removeFromLeft (row.getWidth() / 2).withSizeKeepingCentre (38, 38));
-        right->setBounds (knobs.withSizeKeepingCentre (38, 38));
+        left->setBounds (knobs.removeFromLeft (row.getWidth() / 2).withSizeKeepingCentre (36, 36));
+        right->setBounds (knobs.withSizeKeepingCentre (36, 36));
     }
+    r.removeFromTop (4);
+    loCut.setBounds (r.removeFromTop (26));
+    r.removeFromTop (8);
     compLed = juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ (float) comp.getX() - 1.0f, (float) comp.getBottom() + 5.0f });
     erase.setBounds (r.removeFromBottom (24));
     r.removeFromBottom (6);
-    mute.setBounds (r.removeFromBottom (26));
+    {
+        auto row = r.removeFromBottom (26);
+        mute.setBounds (row.removeFromLeft (row.getWidth() / 2).withTrimmedRight (3));
+        solo.setBounds (row.withTrimmedLeft (3));
+    }
     r.removeFromBottom (6);
     meter.setBounds (r.removeFromRight (16));
     fader.setBounds (r);

@@ -31,14 +31,23 @@ public:
 
     struct Track
     {
-        std::atomic<bool> armed { false }, muted { false }, stereo { false };
+        std::atomic<bool> armed { false }, muted { false }, soloed { false }, stereo { false };
         // Index into the device's active inputs. Stereo tracks use this channel and the next one.
         std::atomic<int> inputChannel { 0 };
         std::atomic<float> level { 0.8f }, pan { 0.0f };   // pan acts as balance on stereo tracks
-        // playback EQ and compressor (see ChannelDsp): dB, Hz, 0..1
-        std::atomic<float> eqLo { 0.0f }, eqMid { 0.0f }, eqMidHz { 1000.0f }, eqHi { 0.0f }, comp { 0.0f };
+        // playback gain, tone, low cut and compressor (see ChannelDsp): dB, -1..1, 0..1, on/off
+        std::atomic<float> gainDb { 0.0f }, tone { 0.0f }, comp { 0.0f };
+        std::atomic<bool> loCut { false };
         std::atomic<float> gainReduction { 0.0f };          // dB, published by the audio thread
-        ChannelSettings settings() const { return { eqLo.load(), eqMid.load(), eqMidHz.load(), eqHi.load(), comp.load() }; }
+        ChannelSettings settings() const
+        {
+            ChannelSettings s;
+            s.gainDb = gainDb.load();
+            s.tone = tone.load();
+            s.loCut = loCut.load();
+            s.comp = comp.load();
+            return s;
+        }
         std::atomic<float> peak[2] { 0.0f, 0.0f };
         std::atomic<int64_t> extent { 0 };                  // last tape sample written, 0 = empty
         std::atomic<uint32_t> audioGeneration { 0 };        // bumps whenever the track's audio changes

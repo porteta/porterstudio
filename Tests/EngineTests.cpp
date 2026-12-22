@@ -1,3 +1,4 @@
+#include <functional>
 // Headless checks for the tape engine: drives the audio callback directly.
 #include "../Source/TapeEngine.h"
 #include "../Source/TapeLibrary.h"
@@ -251,6 +252,8 @@ int main()
         a.track (2).level = 0.5f;
         a.track (2).pan = -0.25f;
         a.track (5).muted = true;
+        a.track (6).soloed = true;
+        a.track (6).gainDb = -4.5f;
         a.setVarispeed (0.05);
         a.setLoopEnabled (true);
         a.soundOnSound = true;
@@ -278,6 +281,8 @@ int main()
         ok &= check ("track 3 level", b.track (2).level.load(), 0.5, 1e-6);
         ok &= check ("track 3 pan", b.track (2).pan.load(), -0.25, 1e-6);
         ok &= check ("track 6 muted", b.track (5).muted.load() ? 1 : 0, 1, 0);
+        ok &= check ("track 7 soloed", b.track (6).soloed.load() ? 1 : 0, 1, 0);
+        ok &= check ("track 7 gain", b.track (6).gainDb.load(), -4.5, 1e-6);
         ok &= check ("varispeed", b.getVarispeed(), 0.05, 1e-9);
         ok &= check ("keep", b.overdubKeep.load(), 0.7, 1e-6);
         ok &= check ("track 3 name restored", ui2.trackNames[2] == "Bass DI" ? 1 : 0, 1, 0);
@@ -778,6 +783,47 @@ int main()
     }
 
 
+    {
+        // Solo: only soloed tracks play; solo beats mute; no solo means normal.
+        // Track 1 has 500 Hz, track 2 has 2 kHz.
+        auto level = [&] (std::function<void (TapeEngine&)> setUp)
+        {
+            TapeEngine e;
+            for (int t = 0; t < 2; ++t)
+            {
+                auto* d = e.trackData (t, 0);
+                for (int i = 0; i < (int) (3 * fs); ++i)
+                    d[i] = 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * (t == 0 ? 500.0 : 2000.0) * i / fs);
+                e.setTrackExtent (t, (int64_t) (3 * fs));
+            }
+            setUp (e);
+            e.play();
+            std::vector<float> out;
+            double ph = 0.0;
+            run (e, 1.5, 0.0, ph, &out);
+            // energy at 500 Hz and 2 kHz (Goertzel-ish via correlation)
+            auto amp = [&] (double hz)
+            {
+                double c = 0, sn = 0;
+                for (size_t i = (size_t) (0.5 * fs); i < (size_t) (1.5 * fs); ++i)
+                {
+                    c += out[i] * std::cos (juce::MathConstants<double>::twoPi * hz * (double) i / fs);
+                    sn += out[i] * std::sin (juce::MathConstants<double>::twoPi * hz * (double) i / fs);
+                }
+                return 2.0 * std::sqrt (c * c + sn * sn) / fs;
+            };
+            return std::pair { amp (500.0), amp (2000.0) };
+        };
+        const auto [n1, n2] = level ([] (TapeEngine&) {});
+        const auto [s1, s2] = level ([] (TapeEngine& e) { e.track (1).soloed = true; });
+        const auto [m1, m2] = level ([] (TapeEngine& e) { e.track (0).soloed = true; e.track (0).muted = true; });
+        ok &= check ("solo: both heard with no solo", n1 > 0.05 && n2 > 0.05 ? 1.0 : 0.0, 1.0, 0.0);
+        ok &= check ("solo: soloed track heard", s2 / n2, 1.0, 0.01);
+        ok &= check ("solo: the other is silent", s1, 0.0, 1.0e-4);
+        ok &= check ("solo: beats mute", m1 / n1, 1.0, 0.01);
+        ok &= check ("solo: ... and silences the rest", m2, 0.0, 1.0e-4);
+    }
+
     // ---- Channel EQ and compressor ----
     {
         auto toneGainDb = [] (ChannelSettings settings, double hz, float amp = 0.1f)
@@ -814,18 +860,63 @@ int main()
         }
 
         ChannelSettings s = flat;
-        s.loDb = 10.0f;
-        ok &= check ("eq: LO +10 boosts 30 Hz (dB)", toneGainDb (s, 30.0), 10.0, 0.8);
-        ok &= check ("eq: LO +10 leaves 3 kHz alone (dB)", toneGainDb (s, 3000.0), 0.0, 0.3);
+        s.tone = 1.0f;   // brighter: top up, bottom down, pivot unchanged
+        ok &= check ("eq: brighter lifts 15 kHz (dB)", toneGainDb (s, 15000.0), 6.0, 0.6);
+        ok &= check ("eq: brighter drops 30 Hz (dB)", toneGainDb (s, 30.0), -6.0, 0.6);
+        ok &= check ("eq: brighter leaves 700 Hz alone (dB)", toneGainDb (s, 700.0), 0.0, 0.3);
+        s.tone = -0.5f;  // halfway darker
+        ok &= check ("eq: half darker drops 15 kHz (dB)", toneGainDb (s, 15000.0), -3.0, 0.4);
+        ok &= check ("eq: half darker lifts 30 Hz (dB)", toneGainDb (s, 30.0), 3.0, 0.4);
+
         s = flat;
-        s.hiDb = -10.0f;
-        ok &= check ("eq: HI -10 cuts 20 kHz (dB)", toneGainDb (s, 20000.0), -10.0, 1.0);
-        ok &= check ("eq: HI -10 leaves 300 Hz alone (dB)", toneGainDb (s, 300.0), 0.0, 0.3);
+        s.gainDb = 6.0f;
+        ok &= check ("gain: +6 dB", toneGainDb (s, 1000.0), 6.0, 0.01);
+        s.gainDb = -20.0f;
+        ok &= check ("gain: -20 dB", toneGainDb (s, 1000.0), -20.0, 0.01);
+        {
+            // turning it glides: no jumps on a steady signal
+            ChannelDsp d;
+            d.prepare (fs);
+            d.setSettings (flat, true);
+            ChannelSettings up = flat;
+            up.gainDb = 20.0f;
+            float worst = 0.0f, prev = 0.1f;
+            for (int i = 0; i < (int) fs / 2; ++i)
+            {
+                if (i % 256 == 0)
+                    d.setSettings (i >= 4800 ? up : flat);
+                float l = 0.1f, r = 0.1f;
+                d.process (l, r);
+                worst = std::max (worst, std::abs (l - prev));
+                prev = l;
+            }
+            ok &= check ("gain: changes glide (largest step)", worst, 0.0, 0.01);
+            ok &= check ("gain: and arrive (+20 dB)", prev, 1.0, 0.001);
+        }
+
         s = flat;
-        s.midDb = 12.0f;
-        s.midHz = 1500.0f;
-        ok &= check ("eq: MID +12 at 1.5 kHz (dB)", toneGainDb (s, 1500.0), 12.0, 0.2);
-        ok &= check ("eq: MID leaves 100 Hz nearly alone (dB)", toneGainDb (s, 100.0), 0.0, 1.0);
+        s.loCut = true;
+        ok &= check ("lo cut: 30 Hz well down (dB)", toneGainDb (s, 30.0), -17.0, 1.5);
+        ok &= check ("lo cut: 80 Hz is the corner (dB)", toneGainDb (s, 80.0), -3.0, 0.3);
+        ok &= check ("lo cut: 1 kHz untouched (dB)", toneGainDb (s, 1000.0), 0.0, 0.1);
+        {
+            // switching it in glides, so there's no step
+            ChannelDsp d;
+            d.prepare (fs);
+            d.setSettings (flat, true);
+            float worst = 0.0f, prev = 0.0f;
+            for (int i = 0; i < (int) fs; ++i)
+            {
+                if (i % 256 == 0)
+                    d.setSettings (i >= 12000 ? s : flat);
+                float l = 0.5f, r = 0.5f;   // DC: the cut takes it all away eventually
+                d.process (l, r);
+                if (i > 0) worst = std::max (worst, std::abs (l - prev));
+                prev = l;
+            }
+            ok &= check ("lo cut: switches in without a jump", worst, 0.0, 0.01);
+            ok &= check ("lo cut: then removes DC", std::abs (prev), 0.0, 0.001);
+        }
 
         s = flat;
         s.comp = 1.0f;
@@ -837,27 +928,26 @@ int main()
 
     {
         // in the engine: playback through the EQ, tape untouched, meters and output follow it
-        auto playTone = [&] (float midDb)
+        auto playTone = [&] (float tone)
         {
             TapeEngine e;
             auto* d = e.trackData (0, 0);
             for (int i = 0; i < (int) (3 * fs); ++i)
-                d[i] = 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / fs);
+                d[i] = 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 12000.0 * i / fs);
             e.setTrackExtent (0, (int64_t) (3 * fs));
-            e.track (0).eqMid = midDb;
-            e.track (0).eqMidHz = 1000.0f;
+            e.track (0).tone = tone;
             e.play();
             std::vector<float> out;
             double ph = 0.0;
             run (e, 2.0, 0.0, ph, &out);
             double sum = 0.0;
             for (size_t i = out.size() / 2; i < out.size(); ++i) sum += (double) out[i] * out[i];
-            const bool tapeKept = std::abs (d[48000] - 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0)) < 1.0e-6f;
+            const bool tapeKept = std::abs (d[48001] - 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 12000.0 * 48001.0 / fs)) < 1.0e-6f;
             return std::pair { 10.0 * std::log10 (sum / (double) (out.size() / 2)), tapeKept };
         };
         const auto [flatDb, kept1] = playTone (0.0f);
-        const auto [boostDb, kept2] = playTone (12.0f);
-        ok &= check ("eq: playback MID +12 is 12 dB louder", boostDb - flatDb, 12.0, 0.3);
+        const auto [boostDb, kept2] = playTone (1.0f);
+        ok &= check ("eq: playback brighter lifts 12 kHz (dB)", boostDb - flatDb, 6.0, 0.6);
         ok &= check ("eq: the tape itself is untouched", kept1 && kept2 ? 1.0 : 0.0, 1.0, 0.0);
     }
 
@@ -866,12 +956,27 @@ int main()
         TapeEngine e;
         auto* d = e.trackData (0, 0);
         for (int i = 0; i < (int) fs; ++i)
-            d[i] = 0.25f * (float) std::sin (juce::MathConstants<double>::twoPi * 1000.0 * i / fs);
+            d[i] = 0.25f * (float) std::sin (juce::MathConstants<double>::twoPi * 40.0 * i / fs);
         e.setTrackExtent (0, (int64_t) fs);
         e.track (0).level = 0.5f;
         e.track (0).pan = -1.0f;            // hard left
-        e.track (0).eqMid = 6.0f;
-        e.track (0).eqMidHz = 1000.0f;
+        e.track (0).loCut = true;
+        ChannelSettings cutOnly;
+        cutOnly.loCut = true;
+        const double cutDb = [&]
+        {
+            ChannelDsp ref;
+            ref.prepare (fs);
+            ref.setSettings (cutOnly, true);
+            float pk = 0.0f;
+            for (int i = 0; i < (int) fs; ++i)
+            {
+                float l = d[i], r = d[i];
+                ref.process (l, r);
+                if (i >= 24000) pk = std::max (pk, std::abs (l));
+            }
+            return 20.0 * std::log10 (pk / 0.25);
+        }();
 
         auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ps-stem-test");
         folder.deleteRecursively();
@@ -886,8 +991,9 @@ int main()
             juce::AudioBuffer<float> b (2, (int) reader->lengthInSamples);
             reader->read (&b, 0, b.getNumSamples(), 0, true, true);
             ok &= check ("stems: mono track comes out stereo", (double) reader->numChannels, 2.0, 0.0);
-            // 0.25 * +6 dB * level 0.5 = 0.249 on the left, nothing on the right
-            ok &= check ("stems: EQ and fader level applied", b.getMagnitude (0, 24000, 24000), 0.25 * std::pow (10.0, 6.0 / 20.0) * 0.5, 0.005);
+            // 40 Hz through the low cut, at level 0.5, all on the left
+            ok &= check ("stems: low cut and fader level applied", b.getMagnitude (0, 24000, 24000), 0.25 * std::pow (10.0, cutDb / 20.0) * 0.5, 0.003);
+            ok &= check ("stems: (the low cut really cut)", cutDb, -12.0, 2.0);
             ok &= check ("stems: pan applied", b.getMagnitude (1, 24000, 24000), 0.0, 1.0e-4);
         }
         folder.deleteRecursively();

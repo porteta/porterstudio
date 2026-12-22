@@ -25,15 +25,6 @@ namespace
         return { b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0 };
     }
 
-    Coeffs peak (double hz, double gainDb, double q, double rate)
-    {
-        const double A = std::pow (10.0, gainDb / 40.0);
-        const double w = 2.0 * pi * hz / rate, c = std::cos (w);
-        const double alpha = std::sin (w) / (2.0 * q);
-        const double a0 = 1 + alpha / A;
-        return { (1 + alpha * A) / a0, -2 * c / a0, (1 - alpha * A) / a0, -2 * c / a0, (1 - alpha / A) / a0 };
-    }
-
     template <typename Filter>
     void apply (Filter& f, const Coeffs& k)
     {
@@ -46,25 +37,39 @@ void ChannelDsp::prepare (double sampleRate)
     rate = sampleRate > 0.0 ? sampleRate : 48000.0;
     attackCoef = std::exp (-1.0 / (0.008 * rate));    // 8 ms attack
     releaseCoef = std::exp (-1.0 / (0.15 * rate));    // 150 ms release
+    cutStep = (float) (1.0 / (0.03 * rate));           // low cut fades in or out over 30 ms
+    gainCoef = (float) (1.0 - std::exp (-1.0 / (0.01 * rate)));   // gain glides with a 10 ms time constant
+
+    // low cut: 2nd-order Butterworth high-pass
+    const double w = 2.0 * pi * ChannelSettings::loCutHz / rate, c = std::cos (w);
+    const double alpha = std::sin (w) / (2.0 * std::sqrt (0.5));
+    const double a0 = 1 + alpha;
+    apply (cut, { (1 + c) / 2 / a0, -(1 + c) / a0, (1 + c) / 2 / a0, -2 * c / a0, (1 - alpha) / a0 });
+
     first = true;
     reset();
 }
 
 void ChannelDsp::reset()
 {
-    lo.clear();
-    mid.clear();
-    hi.clear();
+    lowShelf.clear();
+    highShelf.clear();
+    cut.clear();
     grDb = 0.0;
 }
 
-void ChannelDsp::setSettings (const ChannelSettings& s, bool jump)
+void ChannelDsp::setSettings (const ChannelSettings& target, bool jump)
 {
-    target = s;
+    const bool wasFlat = toneFlat;
+    cutTarget = target.loCut ? 1.0f : 0.0f;
+    gainTarget = target.gainIsUnity() ? 1.0f : (float) std::pow (10.0, target.gainDb / 20.0);
+    if (jump || first)
+        gain = gainTarget;
 
     if (jump || first)
     {
         current = target;
+        cutMix = cutTarget;
         first = false;
     }
     else
@@ -77,44 +82,64 @@ void ChannelDsp::setSettings (const ChannelSettings& s, bool jump)
             if (std::abs (to - v) < snap)
                 v = to;
         };
-        glide (current.loDb, target.loDb, 0.01f);
-        glide (current.midDb, target.midDb, 0.01f);
-        glide (current.hiDb, target.hiDb, 0.01f);
-        glide (current.midHz, target.midHz, 0.5f);
+        glide (current.tone, target.tone, 0.002f);
         glide (current.comp, target.comp, 0.001f);
+        current.loCut = target.loCut;
     }
 
-    const bool wasFlat = eqFlat;
-    eqFlat = current.eqIsFlat();
+    toneFlat = current.toneIsFlat();
     compOff = current.compIsOff();
-    if (eqFlat && ! wasFlat)
-        reset();   // filters at 0 dB are exact passthroughs; start clean next time
-    if (! eqFlat)
-        updateFilters();
+    if (toneFlat && ! wasFlat)
+        reset();   // shelves at 0 dB are exact passthroughs; start clean next time
+    if (! toneFlat)
+        updateTilt();
+    if (cutMix <= 0.0f && cutTarget <= 0.0f)
+        cut.clear();
 
     // one knob: threshold 0 to -30 dB, ratio 1:1 to 6:1, makeup for half the reduction at threshold
     threshold = -30.0 * current.comp;
     ratio = 1.0 + 5.0 * current.comp;
-    makeupDb = -threshold * (1.0 - 1.0 / ratio) * 0.5;
-    makeup = std::pow (10.0, makeupDb / 20.0);
+    makeup = std::pow (10.0, (-threshold * (1.0 - 1.0 / ratio) * 0.5) / 20.0);
     if (compOff)
         grDb = 0.0;
 }
 
-void ChannelDsp::updateFilters()
+// Tilt: a low shelf and a high shelf at the same pivot with opposite gains, so turning right
+// lifts the top and drops the bottom (brighter), and left does the reverse (darker).
+void ChannelDsp::updateTilt()
 {
-    apply (lo, shelf (false, ChannelSettings::loHz, current.loDb, rate));
-    apply (hi, shelf (true, std::min ((double) ChannelSettings::hiHz, rate * 0.45), current.hiDb, rate));
-    apply (mid, peak (juce::jlimit ((double) ChannelSettings::minMidHz, (double) ChannelSettings::maxMidHz, (double) current.midHz),
-                      current.midDb, 0.9, rate));
+    const double db = (double) ChannelSettings::tiltRangeDb * current.tone;
+    apply (lowShelf, shelf (false, ChannelSettings::tiltHz, -db, rate));
+    apply (highShelf, shelf (true, ChannelSettings::tiltHz, db, rate));
 }
 
 void ChannelDsp::process (float& left, float& right) noexcept
 {
-    if (! eqFlat)
+    if (gain != gainTarget)   // NOLINT: exact
     {
-        left = hi.run (mid.run (lo.run (left, 0), 0), 0);
-        right = hi.run (mid.run (lo.run (right, 1), 1), 1);
+        gain += (gainTarget - gain) * gainCoef;
+        if (std::abs (gainTarget - gain) < 1.0e-5f)
+            gain = gainTarget;
+    }
+    if (gain != 1.0f)   // NOLINT: exact
+    {
+        left *= gain;
+        right *= gain;
+    }
+
+    if (cutMix != cutTarget)
+        cutMix = cutTarget > cutMix ? std::min (cutTarget, cutMix + cutStep) : std::max (cutTarget, cutMix - cutStep);
+    if (cutMix > 0.0f)
+    {
+        const float l = cut.run (left, 0), r = cut.run (right, 1);
+        left += (l - left) * cutMix;
+        right += (r - right) * cutMix;
+    }
+
+    if (! toneFlat)
+    {
+        left = highShelf.run (lowShelf.run (left, 0), 0);
+        right = highShelf.run (lowShelf.run (right, 1), 1);
     }
 
     if (compOff)
@@ -134,7 +159,7 @@ void ChannelDsp::process (float& left, float& right) noexcept
     const double coef = want < grDb ? attackCoef : releaseCoef;
     grDb = want + (grDb - want) * coef;
 
-    const auto gain = (float) (std::pow (10.0, grDb / 20.0) * makeup);
-    left *= gain;
-    right *= gain;
+    const auto compGain = (float) (std::pow (10.0, grDb / 20.0) * makeup);
+    left *= compGain;
+    right *= compGain;
 }
