@@ -431,7 +431,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     // Snapshot per-track settings once per block.
     struct Snap
     {
-        float lvl, gL, gR, peak[2];
+        float lvl, gL, gR, peak[2], sumSq[2];
         bool armed, muted, soloed, stereo, wrote;
         const float* src[2];
         float sign[2];       // input polarity
@@ -481,7 +481,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         s.muted = anySolo ? ! s.soloed : s.muted;
     const bool soloing = anySolo;
 
-    float outPk[2] { 0.0f, 0.0f };
+    float outPk[2] { 0.0f, 0.0f }, outSumSq[2] { 0.0f, 0.0f };
     const int64_t hwAtStart = highWater.load();
     int64_t hw = hwAtStart;
 
@@ -543,6 +543,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
 
             s.peak[0] = std::max (s.peak[0], std::abs (tapeL + inL));
             s.peak[1] = std::max (s.peak[1], std::abs (tapeR + inR));
+            s.sumSq[0] += (tapeL + inL) * (tapeL + inL);
+            s.sumSq[1] += (tapeR + inR) * (tapeR + inR);
 
             if (! s.muted)
             {
@@ -684,6 +686,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         busR *= master;
         outPk[0] = std::max (outPk[0], std::abs (busL));
         outPk[1] = std::max (outPk[1], std::abs (busR));
+        outSumSq[0] += busL * busL;
+        outSumSq[1] += busR * busR;
 
         if (numOut >= 2)
         {
@@ -700,6 +704,9 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     publishedSpeed = curSpeed;
     updatePeak (outputPeak[0], outPk[0]);
     updatePeak (outputPeak[1], outPk[1]);
+    outputSumSquares[0].fetch_add (outSumSq[0]);
+    outputSumSquares[1].fetch_add (outSumSq[1]);
+    outputSumCount.fetch_add (numSamples);
 
     if (hw != hwAtStart)
         highWater = hw;   // only publish when we recorded, so a concurrent erase isn't undone
@@ -715,6 +722,9 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         }
         updatePeak (tr.peak[0], s.peak[0]);
         updatePeak (tr.peak[1], s.peak[1]);
+        tr.sumSquares[0].fetch_add (s.sumSq[0]);
+        tr.sumSquares[1].fetch_add (s.sumSq[1]);
+        tr.sumCount.fetch_add (numSamples);
         tr.gainReduction = channelDsp[(size_t) t].getGainReductionDb();
     }
 }

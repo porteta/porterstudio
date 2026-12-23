@@ -23,8 +23,8 @@ namespace AppIcon
             g.setColour (juce::Colours::black.withAlpha (0.035f));
             g.fillRoundedRectangle (tile.translated (0, 10.0f * u).expanded ((float) i * 3.0f * u), corner + (float) i * 3.0f * u);
         }
-        g.setGradientFill (juce::ColourGradient (Porta::bodyLight.brighter (0.08f), tile.getCentreX(), tile.getY(),
-                                                 Porta::bodyDark.darker (0.15f), tile.getCentreX(), tile.getBottom(), false));
+        g.setGradientFill (juce::ColourGradient (Porta::slate.bodyLight.brighter (0.08f), tile.getCentreX(), tile.getY(),
+                                                 Porta::slate.bodyDark.darker (0.15f), tile.getCentreX(), tile.getBottom(), false));
         g.fillRoundedRectangle (tile, corner);
         g.setColour (juce::Colours::white.withAlpha (0.10f));
         g.drawRoundedRectangle (tile.reduced (1.5f * u), corner, 3.0f * u);
@@ -56,21 +56,21 @@ namespace AppIcon
 
         // ---- label ----
         const auto label = R (226, 300, 572, 300);
-        g.setColour (Porta::capCream);
+        g.setColour (Porta::slate.capCream);
         g.fillRoundedRectangle (label, 18.0f * u);
 
         // writing lines across the top, and the red band near the bottom
-        g.setColour (Porta::keyText.withAlpha (0.18f));
+        g.setColour (Porta::slate.keyText.withAlpha (0.18f));
         for (float y : { 336.0f, 362.0f })
             g.fillRoundedRectangle (R (262, y, 500, 6), 3.0f * u);
-        g.setColour (Porta::capLine);
+        g.setColour (Porta::slate.capLine);
         g.fillRect (R (226, 552, 572, 22));
-        g.setColour (Porta::knobOrange);
+        g.setColour (Porta::slate.accent);
         g.fillRect (R (226, 574, 572, 10));
 
         // ---- the window, with both reels and the tape between them ----
         const auto window = R (318, 392, 388, 132);
-        g.setColour (Porta::slot);
+        g.setColour (Porta::slate.slot);
         g.fillRoundedRectangle (window, 66.0f * u);
 
         const juce::Point<float> leftHub (406.0f * u, 458.0f * u), rightHub (618.0f * u, 458.0f * u);
@@ -84,11 +84,11 @@ namespace AppIcon
         // hubs: cream rings with six teeth
         for (auto hub : { leftHub, rightHub })
         {
-            g.setColour (Porta::capCream);
+            g.setColour (Porta::slate.capCream);
             g.fillEllipse (Rectangle<float> (60.0f * u, 60.0f * u).withCentre (hub));
-            g.setColour (Porta::slot);
+            g.setColour (Porta::slate.slot);
             g.fillEllipse (Rectangle<float> (34.0f * u, 34.0f * u).withCentre (hub));
-            g.setColour (Porta::capCream);
+            g.setColour (Porta::slate.capCream);
             for (int t = 0; t < 6; ++t)
             {
                 const float a = juce::MathConstants<float>::twoPi * (float) t / 6.0f;

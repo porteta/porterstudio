@@ -19,6 +19,25 @@ private:
     juce::Colour litColour { 0xffff3b2f }, dimColour { 0xff3d0d0a };   // red display by default
 };
 
+// A moving-coil VU meter for the walnut look: needle deflection follows the average (RMS) level
+// with VU ballistics (about 300 ms to settle, a touch of overshoot). 0 VU = -18 dBFS RMS.
+// A red peak light in the corner flashes at -3 dBFS peak.
+class VuMeter : public juce::Component
+{
+public:
+    void setCaption (const juce::String& c) { caption = c; repaint(); }
+    void push (float rms, float peak);   // call at the UI rate
+    void paint (juce::Graphics&) override;
+
+    static constexpr float referenceDbfs = -18.0f;
+
+private:
+    juce::String caption;
+    float deflection = 0.0f, velocity = 0.0f;   // 0..1 across the scale (-20..+3 VU), proportional to voltage
+    double lastMs = 0.0, peakUntilMs = 0.0;
+    bool peakLit = false;
+};
+
 // Tick marks under the pitch slider (which is in semitones) at every semitone, labelled at the
 // musical landmarks. Click near one to jump to it exactly.
 class PitchMarkers : public juce::Component, public juce::SettableTooltipClient
@@ -98,6 +117,7 @@ public:
     void setInputNames (const juce::StringArray& names);
     void refresh();          // timer-driven: meter + button state
     void syncFromEngine();   // after a tape loads
+    void restyle();          // after the panel look changes
     void showName();
     void rebuildInputMenu();
     void resized() override;
@@ -115,6 +135,7 @@ private:
     ChannelKnob pan;
     juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
     LevelMeter meter;
+    VuMeter vu;   // walnut look, in place of the meter and the big number
 
     // playback tone, compressor and low cut above the fader: GAIN EQ / COMP PAN, then LO CUT
     ChannelKnob gain, eq, comp;
@@ -158,6 +179,7 @@ class MasterStrip : public juce::Component
 public:
     explicit MasterStrip (TapeEngine&);
     void refresh();
+    void restyle();
     void syncFromEngine();
     void resized() override;
     void paint (juce::Graphics&) override;
@@ -168,6 +190,7 @@ private:
     juce::Label title { {}, "MASTER" };
     juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
     LevelMeter meter;
+    VuMeter vuLeft, vuRight;   // walnut look
     juce::Rectangle<int> clipArea;
     double clipUntilMs = 0.0;
     bool clipLit = false;
@@ -334,6 +357,9 @@ private:
     juce::ToggleButton exportVarispeed { "Export at current pitch" };
     juce::Label exportTapLabel { {}, "Stems" };
     juce::ComboBox exportTap;   // raw / pre-fader / post-fader (TapeEngine::StemTap + 1)
+    juce::Label lookLabel { {}, "Panel" };
+    juce::ComboBox lookBox;     // Porta::Look + 1, saved as "look"
+    void applyLook();
     juce::ToggleButton monitorInputs { "Monitor inputs through PorterStudio" };
     juce::ToggleButton snapToHits { "SNAP TO HITS" };
 

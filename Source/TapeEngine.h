@@ -65,6 +65,8 @@ public:
             return s;
         }
         std::atomic<float> peak[2] { 0.0f, 0.0f };
+        std::atomic<float> sumSquares[2] { 0.0f, 0.0f };    // same signal as peak, for average (VU) level:
+        std::atomic<int> sumCount { 0 };                    // the UI reads and resets both
         std::atomic<int64_t> extent { 0 };                  // last tape sample written, 0 = empty
         std::atomic<uint32_t> audioGeneration { 0 };        // bumps whenever the track's audio changes
 
@@ -124,6 +126,8 @@ public:
     std::atomic<bool> monitorInputs { false };
     std::atomic<float> masterLevel { 0.9f };
     std::atomic<float> outputPeak[2] { 0.0f, 0.0f };   // post-master, read + reset by the UI
+    std::atomic<float> outputSumSquares[2] { 0.0f, 0.0f };
+    std::atomic<int> outputSumCount { 0 };
 
     // Loop + sound-on-sound (message thread). Loop points are set at the current tape position.
     static constexpr double minLoopSeconds = 0.05;

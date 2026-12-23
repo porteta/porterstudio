@@ -377,6 +377,11 @@ int main()
         for (auto v : out) outPeak = std::max (outPeak, std::abs (v));
         ok &= check ("monitoring off: armed input not in output", outPeak, 0.0, 1e-6);
         ok &= check ("monitoring off: meter still shows input", e.track (0).peak[0].exchange (0.0f), 0.5, 0.01);
+        {
+            const int n = e.track (0).sumCount.exchange (0);
+            const double rms = n > 0 ? std::sqrt (e.track (0).sumSquares[0].exchange (0.0f) / n) : 0.0;
+            ok &= check ("VU feed: average level of a 0.5 sine", rms, 0.5 / std::sqrt (2.0), 0.005);
+        }
 
         e.monitorInputs = true;
         out.clear();

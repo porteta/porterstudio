@@ -2,31 +2,47 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// Colours sampled from a photo of a 424 MKIII: slate-blue body, colour-coded knob caps,
-// cream fader caps with a red index line, warm light-grey keys, red-on-black display.
+// Two panel looks. Slate: sampled from a 424 MKIII (slate-blue body, colour-coded knob caps, cream fader
+// caps with a red index line, warm light-grey keys, red display). Walnut: a late-80s 8-track console
+// (dark brown-grey panel, orange / yellow / blue / cream caps, beige faders, red master, green display).
+// Everything themeable reads Porta::ui at paint time; MainComponent swaps it and restyles.
 namespace Porta
 {
-    const juce::Colour body      { 0xff5b6874 };
-    const juce::Colour bodyDark  { 0xff444f59 };
-    const juce::Colour bodyLight { 0xff6e7b87 };
-    const juce::Colour text      { 0xffeef1f3 };
-    const juce::Colour textDim   { 0xffc0c8cf };
+    struct Palette
+    {
+        juce::Colour body, bodyDark, bodyLight, text, textDim;
+        juce::Colour knobGain, knobEq, knobComp, knobPan, knobClick, accent;   // accent: KEEP knob, loop handles, markers
+        juce::Colour keyOn;                      // latched keys (STEREO)
+        juce::Colour skirt, skirtRib;            // knob bodies
+        juce::Colour capCream, capLine, capMaster;
+        juce::Colour key, keyText, slot;
+        juce::Colour displayBg, display, displayDim;   // counter, tempo, loop window
+    };
 
-    const juce::Colour knobRed    { 0xffdc5d5b };   // trim / channel gain
-    const juce::Colour knobBlue   { 0xff8ba7cd };   // EQ high/low
-    const juce::Colour knobPurple { 0xffa770c1 };   // EQ mid
-    const juce::Colour knobTeal   { 0xff75afcb };   // effect send
-    const juce::Colour knobGreen  { 0xff79c4b1 };   // effect send 2
-    const juce::Colour knobGrey   { 0xff8a8e90 };   // pan
-    const juce::Colour knobOrange { 0xfff49e58 };   // master / monitor
+    inline const Palette slate {
+        juce::Colour (0xff5b6874u), juce::Colour (0xff444f59u), juce::Colour (0xff6e7b87u), juce::Colour (0xffeef1f3u), juce::Colour (0xffc0c8cfu),
+        juce::Colour (0xffdc5d5bu), juce::Colour (0xff8ba7cdu), juce::Colour (0xff75afcbu), juce::Colour (0xff8a8e90u), juce::Colour (0xff79c4b1u), juce::Colour (0xfff49e58u),
+        juce::Colour (0xff8ba7cdu),
+        juce::Colour (0xff353b41u), juce::Colour (0xff262a2eu),
+        juce::Colour (0xffe7e0d9u), juce::Colour (0xffd8402eu), juce::Colour (0xffe7e0d9u),
+        juce::Colour (0xffd7cdc2u), juce::Colour (0xff2b2f33u), juce::Colour (0xff171717u),
+        juce::Colour (0xff160505u), juce::Colour (0xffff3b2fu), juce::Colour (0xff3d0d0au) };
 
-    const juce::Colour capCream { 0xffe7e0d9 };
-    const juce::Colour capLine  { 0xffd8402e };
-    const juce::Colour key      { 0xffd7cdc2 };
-    const juce::Colour keyText  { 0xff2b2f33 };
-    const juce::Colour slot     { 0xff171717 };
+    inline const Palette walnut {
+        juce::Colour (0xff4a4440u), juce::Colour (0xff36312du), juce::Colour (0xff615953u), juce::Colour (0xfff2ede2u), juce::Colour (0xffc9c0b1u),
+        juce::Colour (0xffdd5a2eu), juce::Colour (0xffe2a62cu), juce::Colour (0xff3f8ed4u), juce::Colour (0xffd8cfb4u), juce::Colour (0xff42a862u), juce::Colour (0xffee8c2cu),
+        juce::Colour (0xffd9a443u),
+        juce::Colour (0xff201d1bu), juce::Colour (0xff100e0du),
+        juce::Colour (0xffd9ceb0u), juce::Colour (0xff3a322bu), juce::Colour (0xffd8432fu),
+        juce::Colour (0xffddd4bbu), juce::Colour (0xff2b2622u), juce::Colour (0xff121010u),
+        juce::Colour (0xff03130au), juce::Colour (0xff3cf57cu), juce::Colour (0xff0a3218u) };
 
-    const juce::Colour vfdBg  { 0xff160505 };
+    enum class Look { slate, walnut };
+    inline Palette ui = slate;
+    inline Look look = Look::slate;
+    inline void setLook (Look l) { look = l; ui = l == Look::walnut ? walnut : slate; }
+
+    // not themed: meters and lamps
     const juce::Colour vfdRed { 0xffff3b2f };
     const juce::Colour vfdDim { 0xff3d0d0a };
 
@@ -54,44 +70,49 @@ namespace Porta
 class PortaLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
-    PortaLookAndFeel()
-        : LookAndFeel_V4 ({ Porta::body,      // windowBackground
-                            Porta::bodyDark,  // widgetBackground
-                            Porta::bodyDark,  // menuBackground
-                            Porta::bodyLight, // outline
-                            Porta::text,      // defaultText
-                            Porta::bodyLight, // defaultFill
-                            Porta::keyText,   // highlightedText
-                            Porta::knobBlue,  // highlightedFill
-                            Porta::text })    // menuText
+    PortaLookAndFeel() { applyPalette(); }
+
+    // Call after Porta::setLook, then restyle components that set their own colours.
+    void applyPalette()
     {
-        setColour (juce::TextButton::buttonColourId, Porta::key);
-        setColour (juce::TextButton::buttonOnColourId, Porta::key);
-        setColour (juce::TextButton::textColourOffId, Porta::keyText);
-        setColour (juce::TextButton::textColourOnId, Porta::keyText);
+        const auto& p = Porta::ui;
+        setColourScheme ({ p.body,      // windowBackground
+                           p.bodyDark,  // widgetBackground
+                           p.bodyDark,  // menuBackground
+                           p.bodyLight, // outline
+                           p.text,      // defaultText
+                           p.bodyLight, // defaultFill
+                           p.keyText,   // highlightedText
+                           p.keyOn,     // highlightedFill
+                           p.text });   // menuText
+        setColour (juce::Slider::thumbColourId, p.capCream);
+        setColour (juce::TextButton::buttonColourId, Porta::ui.key);
+        setColour (juce::TextButton::buttonOnColourId, Porta::ui.key);
+        setColour (juce::TextButton::textColourOffId, Porta::ui.keyText);
+        setColour (juce::TextButton::textColourOnId, Porta::ui.keyText);
 
-        setColour (juce::ComboBox::backgroundColourId, Porta::bodyDark);
-        setColour (juce::ComboBox::outlineColourId, Porta::bodyLight);
-        setColour (juce::ComboBox::textColourId, Porta::text);
-        setColour (juce::ComboBox::arrowColourId, Porta::textDim);
+        setColour (juce::ComboBox::backgroundColourId, Porta::ui.bodyDark);
+        setColour (juce::ComboBox::outlineColourId, Porta::ui.bodyLight);
+        setColour (juce::ComboBox::textColourId, Porta::ui.text);
+        setColour (juce::ComboBox::arrowColourId, Porta::ui.textDim);
 
-        setColour (juce::Slider::textBoxBackgroundColourId, Porta::bodyDark);
-        setColour (juce::Slider::textBoxOutlineColourId, Porta::bodyLight);
-        setColour (juce::Slider::textBoxTextColourId, Porta::text);
-        setColour (juce::Slider::rotarySliderFillColourId, Porta::knobGrey);
+        setColour (juce::Slider::textBoxBackgroundColourId, Porta::ui.bodyDark);
+        setColour (juce::Slider::textBoxOutlineColourId, Porta::ui.bodyLight);
+        setColour (juce::Slider::textBoxTextColourId, Porta::ui.text);
+        setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobPan);
 
-        setColour (juce::Label::textColourId, Porta::text);
-        setColour (juce::ToggleButton::textColourId, Porta::text);
-        setColour (juce::ToggleButton::tickColourId, Porta::text);
-        setColour (juce::ToggleButton::tickDisabledColourId, Porta::textDim);
+        setColour (juce::Label::textColourId, Porta::ui.text);
+        setColour (juce::ToggleButton::textColourId, Porta::ui.text);
+        setColour (juce::ToggleButton::tickColourId, Porta::ui.text);
+        setColour (juce::ToggleButton::tickDisabledColourId, Porta::ui.textDim);
 
-        setColour (juce::TooltipWindow::backgroundColourId, Porta::key);
-        setColour (juce::TooltipWindow::textColourId, Porta::keyText);
-        setColour (juce::TooltipWindow::outlineColourId, Porta::bodyDark);
+        setColour (juce::TooltipWindow::backgroundColourId, Porta::ui.key);
+        setColour (juce::TooltipWindow::textColourId, Porta::ui.keyText);
+        setColour (juce::TooltipWindow::outlineColourId, Porta::ui.bodyDark);
 
-        setColour (juce::AlertWindow::backgroundColourId, Porta::body);
-        setColour (juce::AlertWindow::textColourId, Porta::text);
-        setColour (juce::AlertWindow::outlineColourId, Porta::bodyDark);
+        setColour (juce::AlertWindow::backgroundColourId, Porta::ui.body);
+        setColour (juce::AlertWindow::textColourId, Porta::ui.text);
+        setColour (juce::AlertWindow::outlineColourId, Porta::ui.bodyDark);
     }
 
     //==============================================================================
@@ -104,7 +125,7 @@ public:
         const float angle = startAngle + pos * (endAngle - startAngle);
 
         // scale dots printed on the panel
-        g.setColour (Porta::textDim.withAlpha (0.8f));
+        g.setColour (Porta::ui.textDim.withAlpha (0.8f));
         for (int i = 0; i <= 10; ++i)
         {
             const float a = startAngle + (float) i / 10.0f * (endAngle - startAngle);
@@ -115,9 +136,9 @@ public:
         // ribbed dark skirt
         g.setColour (juce::Colours::black.withAlpha (0.35f));
         g.fillEllipse (juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (c.translated (0.0f, 1.5f)));
-        g.setColour (juce::Colour (0xff353b41));
+        g.setColour (Porta::ui.skirt);
         g.fillEllipse (juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (c));
-        g.setColour (juce::Colour (0xff262a2e));
+        g.setColour (Porta::ui.skirtRib);
         for (int i = 0; i < 24; ++i)
         {
             const float a = (float) i / 24.0f * juce::MathConstants<float>::twoPi;
@@ -134,7 +155,7 @@ public:
         g.fillEllipse (cap);
 
         // white pointer across the skirt
-        g.setColour (Porta::text);
+        g.setColour (Porta::ui.text);
         g.drawLine (juce::Line<float> (c.getPointOnCircumference (capR * 0.9f, angle),
                                        c.getPointOnCircumference (radius - 1.0f, angle)), 2.0f);
     }
@@ -155,7 +176,7 @@ public:
         // panel scale ticks (faders only; horizontal sliders get their own markers)
         if (vertical)
         {
-            g.setColour (Porta::textDim.withAlpha (0.7f));
+            g.setColour (Porta::ui.textDim.withAlpha (0.7f));
             for (int i = 0; i <= 10; ++i)
             {
                 const float ty = area.getY() + (float) i / 10.0f * area.getHeight();
@@ -166,7 +187,7 @@ public:
         // slot
         auto slotRect = vertical ? juce::Rectangle<float> (6.0f, area.getHeight()).withCentre (area.getCentre())
                                  : juce::Rectangle<float> (area.getWidth(), 6.0f).withCentre (area.getCentre());
-        g.setColour (Porta::slot);
+        g.setColour (Porta::ui.slot);
         g.fillRoundedRectangle (slotRect, 2.0f);
 
         // cream cap with red index line
@@ -174,15 +195,16 @@ public:
             ? juce::Rectangle<float> (juce::jmin (area.getWidth() - 4.0f, 30.0f), 34.0f).withCentre ({ area.getCentreX(), sliderPos })
             : juce::Rectangle<float> (18.0f, juce::jmin (area.getHeight() - 2.0f, 26.0f)).withCentre ({ sliderPos, area.getCentreY() });
 
+        const auto cream = slider.findColour (juce::Slider::thumbColourId);
         g.setColour (juce::Colours::black.withAlpha (0.35f));
         g.fillRoundedRectangle (capRect.translated (0.0f, 2.0f), 3.0f);
-        g.setGradientFill (juce::ColourGradient (Porta::capCream.brighter (0.1f), capRect.getX(), capRect.getY(),
-                                                 Porta::capCream.darker (0.15f), capRect.getX(), capRect.getBottom(), false));
+        g.setGradientFill (juce::ColourGradient (cream.brighter (0.1f), capRect.getX(), capRect.getY(),
+                                                 cream.darker (0.15f), capRect.getX(), capRect.getBottom(), false));
         g.fillRoundedRectangle (capRect, 3.0f);
-        g.setColour (Porta::capCream.darker (0.4f));
+        g.setColour (cream.darker (0.4f));
         g.drawRoundedRectangle (capRect, 3.0f, 0.8f);
 
-        g.setColour (Porta::capCream.darker (0.25f));
+        g.setColour (cream.darker (0.25f));
         for (int i = -2; i <= 2; ++i)   // grip ridges
         {
             if (i == 0) continue;
@@ -198,7 +220,7 @@ public:
             }
         }
 
-        g.setColour (Porta::capLine);
+        g.setColour (Porta::ui.capLine);
         if (vertical)
             g.fillRect (capRect.withSizeKeepingCentre (capRect.getWidth() - 2.0f, 2.0f));
         else

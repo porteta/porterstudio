@@ -35,17 +35,17 @@ CalibrationDialog::CalibrationDialog (TapeEngine& e, juce::AudioDeviceManager* d
 
     title.setText ("Calibrate overdub latency", juce::dontSendNotification);
     title.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-    title.setColour (juce::Label::textColourId, Porta::text);
+    title.setColour (juce::Label::textColourId, Porta::ui.text);
     addAndMakeVisible (title);
 
     stepLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-    stepLabel.setColour (juce::Label::textColourId, Porta::knobOrange);
+    stepLabel.setColour (juce::Label::textColourId, Porta::ui.accent);
     addAndMakeVisible (stepLabel);
 
     for (auto* l : { &body, &levelStatus, &resultLabel })
     {
         l->setFont (juce::FontOptions (14.5f));
-        l->setColour (juce::Label::textColourId, Porta::text);
+        l->setColour (juce::Label::textColourId, Porta::ui.text);
         l->setJustificationType (juce::Justification::topLeft);
         l->setMinimumHorizontalScale (1.0f);   // wrap rather than squash
         addAndMakeVisible (*l);
@@ -106,7 +106,7 @@ CalibrationDialog::CalibrationDialog (TapeEngine& e, juce::AudioDeviceManager* d
     addAndMakeVisible (measureButton);
 
     progressBar.setPercentageDisplay (false);
-    progressBar.setColour (juce::ProgressBar::foregroundColourId, Porta::knobOrange);
+    progressBar.setColour (juce::ProgressBar::foregroundColourId, Porta::ui.accent);
     addAndMakeVisible (progressBar);
 
     cancelButton.onClick = [this] { closeDialog(); };
@@ -144,7 +144,7 @@ void CalibrationDialog::launch (TapeEngine& engine, juce::AudioDeviceManager& dm
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (new CalibrationDialog (engine, &dm, preferredInput, std::move (onApply)));
     o.dialogTitle = "Calibrate Overdub Latency";
-    o.dialogBackgroundColour = Porta::body;
+    o.dialogBackgroundColour = Porta::ui.body;
     o.escapeKeyTriggersCloseButton = true;
     o.useNativeTitleBar = true;
     o.resizable = false;
@@ -257,7 +257,7 @@ void CalibrationDialog::startMeasuring()
     measuring = true;
     waitingForStop = true;   // the timer starts the run once the motor has stopped
     progress = 0.0;
-    resultLabel.setColour (juce::Label::textColourId, Porta::text);
+    resultLabel.setColour (juce::Label::textColourId, Porta::ui.text);
     resultLabel.setText ("Measuring... keep quiet for a moment.", juce::dontSendNotification);
     nextButton.setEnabled (false);
     backButton.setEnabled (false);
@@ -300,7 +300,7 @@ void CalibrationDialog::showResult (const LatencyCalibrator::Result& r)
         text << "\nThe input was clipping. The result is still usable, but turning the gain down is better.";
     text << "\n\nThe trim is saved for this interface at this sample rate and buffer size.";
 
-    resultLabel.setColour (juce::Label::textColourId, Porta::text);
+    resultLabel.setColour (juce::Label::textColourId, Porta::ui.text);
     resultLabel.setText (text, juce::dontSendNotification);
     nextButton.setButtonText ("Use " + signedMs (resultTrimMs));
     measureButton.setButtonText ("Measure again");
@@ -339,8 +339,8 @@ void CalibrationDialog::timerCallback()
         if (cal.getState() == LatencyCalibrator::State::levelCheck)
         {
             juce::String text;
-            juce::Colour colour = Porta::text;
-            if (heldPeak < 0.001f)      { text = "Nothing on this input yet. Check the cable or mic, and the input choice."; colour = Porta::textDim; }
+            juce::Colour colour = Porta::ui.text;
+            if (heldPeak < 0.001f)      { text = "Nothing on this input yet. Check the cable or mic, and the input choice."; colour = Porta::ui.textDim; }
             else if (heldPeak < 0.03f)  { text = "Quiet. It may still work, but turn the input gain up if you can."; colour = Porta::meterAmber; }
             else if (heldPeak < 0.9f)   { text = "Good level."; colour = Porta::meterGreen; }
             else                        { text = "Too hot. Turn the input gain down."; colour = Porta::ledRed; }
@@ -379,20 +379,20 @@ void CalibrationDialog::timerCallback()
 
 void CalibrationDialog::paint (juce::Graphics& g)
 {
-    g.fillAll (Porta::body);
+    g.fillAll (Porta::ui.body);
 
     auto r = getLocalBounds().reduced (24, 0);
-    g.setColour (Porta::textDim);
+    g.setColour (Porta::ui.textDim);
     g.setFont (juce::FontOptions (12.5f));
     g.drawText (deviceLine, r.withY (52).withHeight (18), juce::Justification::centredLeft);
 
-    g.setColour (Porta::bodyDark);
+    g.setColour (Porta::ui.bodyDark);
     g.fillRect (0, getHeight() - 62, getWidth(), 62);
 
     if (step == Step::level && ! meterArea.isEmpty())
     {
         auto m = meterArea.toFloat();
-        g.setColour (Porta::vfdBg);
+        g.setColour (Porta::ui.displayBg);
         g.fillRoundedRectangle (m, 3.0f);
 
         // segments across -60..0 dBFS: dim green zone, amber below, red at the top
@@ -412,7 +412,7 @@ void CalibrationDialog::paint (juce::Graphics& g)
             g.fillRect (inner.getX() + (float) s * segW, inner.getY(), segW - 1.5f, inner.getHeight());
         }
 
-        g.setColour (Porta::textDim);
+        g.setColour (Porta::ui.textDim);
         g.setFont (juce::FontOptions (11.0f));
         for (int dbMark : { -60, -48, -36, -24, -12, 0 })
         {

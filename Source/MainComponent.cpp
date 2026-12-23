@@ -2,13 +2,6 @@
 #include "PortaLookAndFeel.h"
 #include "CalibrationDialog.h"
 
-namespace Colours
-{
-    const juce::Colour panel   = Porta::body;
-    const juce::Colour text    = Porta::text;
-    const juce::Colour accent  = Porta::knobOrange;
-}
-
 //==============================================================================
 void LevelMeter::setLevels (float left, float right, bool stereo)
 {
@@ -32,7 +25,7 @@ void LevelMeter::paint (juce::Graphics& g)
 {
     // Red fluorescent bar-graph, like the 424's display.
     auto r = getLocalBounds().toFloat();
-    g.setColour (Porta::vfdBg);
+    g.setColour (Porta::ui.displayBg);
     g.fillRoundedRectangle (r, 2.0f);
 
     auto inner = r.reduced (2.0f);
@@ -57,6 +50,137 @@ void LevelMeter::paint (juce::Graphics& g)
             g.fillRect (seg);
         }
     }
+}
+
+//==============================================================================
+namespace
+{
+    constexpr float vuFullScale = 1.4125375f;   // +3 VU, as a voltage ratio to 0 VU
+
+    float vuDeflection (float vu)  { return std::pow (10.0f, vu / 20.0f) / vuFullScale; }
+
+    // read and reset a sum of squares the audio thread accumulates
+    float takeRms (std::atomic<float>& sum, int count)
+    {
+        const float s = sum.exchange (0.0f);
+        return count > 0 ? std::sqrt (std::max (0.0f, s) / (float) count) : 0.0f;
+    }
+}
+
+void VuMeter::push (float rms, float peak)
+{
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    const double dt = lastMs > 0.0 ? juce::jlimit (0.0, 0.1, (now - lastMs) / 1000.0) : 0.0;
+    lastMs = now;
+
+    // the needle: a damped spring driven by the voltage (natural ~2.1 Hz, damping 0.8: ~300 ms, ~1.5% overshoot)
+    const float target = juce::jmin (1.2f, rms / juce::Decibels::decibelsToGain (referenceDbfs) / vuFullScale);
+    constexpr float w = juce::MathConstants<float>::twoPi * 2.1f, zeta = 0.8f;
+    const float before = deflection;
+    for (double t = 0.0; t < dt; t += 0.001)
+    {
+        velocity += (w * w * (target - deflection) - 2.0f * zeta * w * velocity) * 0.001f;
+        deflection += velocity * 0.001f;
+        if (deflection > 1.08f) { deflection = 1.08f; velocity = 0.0f; }   // the end stop
+        if (deflection < 0.0f)  { deflection = 0.0f;  velocity = 0.0f; }
+    }
+
+    if (peak >= juce::Decibels::decibelsToGain (-3.0f))
+        peakUntilMs = now + 600.0;
+    const bool lit = now < peakUntilMs;
+
+    if (std::abs (deflection - before) > 0.0005f || lit != peakLit)
+    {
+        peakLit = lit;
+        repaint();
+    }
+}
+
+void VuMeter::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+
+    // housing and a cream, backlit face
+    g.setColour (juce::Colours::black.withAlpha (0.35f));
+    g.fillRoundedRectangle (r.translated (0.0f, 1.5f), 4.0f);
+    g.setColour (juce::Colour (0xff1c1917));
+    g.fillRoundedRectangle (r, 4.0f);
+    const auto face = r.reduced (3.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff6ead0), face.getCentreX(), face.getBottom(),
+                                             juce::Colour (0xffd9c89c), face.getCentreX(), face.getY() - face.getHeight() * 0.3f, true));
+    g.fillRoundedRectangle (face, 2.5f);
+
+    juce::Graphics::ScopedSaveState clip (g);
+    g.reduceClipRegion (face.toNearestInt());
+
+    // the scale is an arc around a pivot below the face
+    const float sweep = 0.74f;   // radians either side of straight up
+    const auto pivot = juce::Point<float> (face.getCentreX(), face.getBottom() + face.getHeight() * 0.32f);
+    const float radius = std::min ((pivot.y - face.getY()) * 0.78f,                          // room for labels above
+                                   (face.getWidth() * 0.5f - 14.0f) / std::sin (sweep));     // and at the ends
+    auto angleFor = [sweep] (float d) { return -sweep + 2.0f * sweep * d; };
+    auto at = [&] (float d, float rad) { return pivot.getPointOnCircumference (rad, angleFor (d)); };
+
+    const auto ink = juce::Colour (0xff2a2420), red = juce::Colour (0xffc8321e);
+    const float zero = vuDeflection (0.0f);
+    juce::Path arc, redArc;
+    arc.addCentredArc (pivot.x, pivot.y, radius, radius, 0.0f, angleFor (vuDeflection (-20.0f)), angleFor (zero), true);
+    redArc.addCentredArc (pivot.x, pivot.y, radius + 1.5f, radius + 1.5f, 0.0f, angleFor (zero), angleFor (1.0f), true);
+    g.setColour (ink);
+    g.strokePath (arc, juce::PathStrokeType (1.0f));
+    g.setColour (red);
+    g.strokePath (redArc, juce::PathStrokeType (3.5f));
+
+    const float small = juce::jlimit (6.5f, 9.0f, face.getHeight() * 0.13f);
+    g.setFont (juce::FontOptions (small, juce::Font::bold));
+    for (float vu : { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -2.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f })
+    {
+        const float d = vuDeflection (vu);
+        const bool major = vu == -20.0f || vu == -10.0f || vu == -5.0f || vu == 0.0f || vu == 3.0f;   // NOLINT: exact
+        g.setColour (vu > 0.0f ? red : ink);
+        g.drawLine (juce::Line<float> (at (d, radius), at (d, radius + (major ? 5.0f : 3.0f))), major ? 1.2f : 0.8f);
+        if (major && face.getWidth() > 70.0f)
+        {
+            const auto c = at (d, radius + 10.5f);
+            g.drawText (vu > 0.0f ? "+" + juce::String ((int) vu) : juce::String ((int) std::abs (vu)),
+                        juce::Rectangle<float> (20.0f, small + 2.0f).withCentre (c), juce::Justification::centred);
+        }
+    }
+
+    g.setColour (ink);
+    g.setFont (juce::FontOptions (small * 1.35f, juce::Font::bold));
+    g.drawText ("VU", juce::Rectangle<float> (40.0f, small * 1.5f).withCentre ({ face.getCentreX(), face.getBottom() - face.getHeight() * 0.30f }),
+                juce::Justification::centred);
+    if (caption.isNotEmpty())
+    {
+        g.setFont (juce::FontOptions (small * 1.15f, juce::Font::bold));
+        g.drawText (caption, face.reduced (5.0f, 3.0f).removeFromTop (small * 1.5f), juce::Justification::topLeft);
+    }
+
+    // peak light, top right
+    {
+        auto dot = juce::Rectangle<float> (5.0f, 5.0f).withPosition (face.getRight() - 9.0f, face.getY() + 4.0f);
+        if (peakLit)
+        {
+            g.setColour (Porta::ledRed.withAlpha (0.4f));
+            g.fillEllipse (dot.expanded (2.0f));
+        }
+        g.setColour (peakLit ? Porta::ledRed : juce::Colour (0xff7a3a30));
+        g.fillEllipse (dot);
+    }
+
+    // the needle, then the cover over its pivot
+    g.setColour (juce::Colour (0xff1a1614));
+    g.drawLine (juce::Line<float> (pivot, at (deflection, radius + 6.0f)), 1.3f);
+    const auto cover = face.withTop (face.getBottom() - face.getHeight() * 0.16f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a332e), cover.getX(), cover.getY(),
+                                             juce::Colour (0xff1c1917), cover.getX(), cover.getBottom(), false));
+    g.fillRect (cover);
+
+    // glass
+    g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.18f), face.getX(), face.getY(),
+                                             juce::Colours::transparentWhite, face.getX(), face.getCentreY(), false));
+    g.fillRect (face.withHeight (face.getHeight() * 0.5f));
 }
 
 //==============================================================================
@@ -100,7 +224,7 @@ void PitchMarkers::paint (juce::Graphics& g)
         const int a = std::abs (st);
         const bool landmark = a == 0 || a == 2 || a == 5 || a == 7 || a == 12;
 
-        g.setColour (active ? Colours::accent : Colours::text.withAlpha (landmark ? 0.8f : 0.45f));
+        g.setColour (active ? Porta::ui.accent : Porta::ui.text.withAlpha (landmark ? 0.8f : 0.45f));
         g.drawLine (x, 0.0f, x, landmark ? 7.0f : 4.0f, active ? 2.0f : 1.0f);
 
         if (landmark || active)
@@ -145,6 +269,21 @@ MasterStrip::MasterStrip (TapeEngine& e) : engine (e)
     fader.onValueChange = [this] { engine.masterLevel = (float) fader.getValue(); };
     addAndMakeVisible (fader);
     addAndMakeVisible (meter);
+    vuLeft.setCaption ("L");
+    vuRight.setCaption ("R");
+    addChildComponent (vuLeft);
+    addChildComponent (vuRight);
+}
+
+void MasterStrip::restyle()
+{
+    fader.setColour (juce::Slider::thumbColourId, Porta::ui.capMaster);
+    const bool needles = Porta::look == Porta::Look::walnut;
+    vuLeft.setVisible (needles);
+    vuRight.setVisible (needles);
+    meter.setVisible (! needles);
+    resized();
+    repaint();
 }
 
 void MasterStrip::syncFromEngine()
@@ -156,6 +295,15 @@ void MasterStrip::refresh()
 {
     const float l = engine.outputPeak[0].exchange (0.0f), r = engine.outputPeak[1].exchange (0.0f);
     meter.setLevels (l, r, true);
+    {
+        const int n = engine.outputSumCount.exchange (0);
+        const float rmsL = takeRms (engine.outputSumSquares[0], n), rmsR = takeRms (engine.outputSumSquares[1], n);
+        if (vuLeft.isVisible())
+        {
+            vuLeft.push (rmsL, l);
+            vuRight.push (rmsR, r);
+        }
+    }
 
     // same scheme as the channels: green while playing, red while anything is recording
     bool recording = false;
@@ -195,6 +343,17 @@ void MasterStrip::resized()
     auto r = getLocalBounds().reduced (10);
     title.setBounds (r.removeFromTop (34));
     clipArea = r.removeFromTop (24);
+    if (vuLeft.isVisible())
+    {
+        // L and R needles stacked in the space above the fader, which lines up with the channels' faders
+        auto vus = r.removeFromTop (148 + 34);
+        vuLeft.setBounds (vus.removeFromTop (62).withSizeKeepingCentre (std::min (vus.getWidth(), 116), 62));
+        vus.removeFromTop (6);
+        vuRight.setBounds (vus.removeFromTop (62).withSizeKeepingCentre (std::min (vus.getWidth(), 116), 62));
+        r.removeFromBottom (62);
+        fader.setBounds (r);
+        return;
+    }
     r.removeFromTop (148);   // keeps the fader level with the channel faders
     r.removeFromBottom (62);
     meter.setBounds (r.removeFromRight (30));
@@ -205,9 +364,9 @@ void MasterStrip::resized()
 void MasterStrip::paint (juce::Graphics& g)
 {
     // a slightly darker section with a groove on its left, like the 424's master area
-    g.setColour (Porta::bodyDark.withAlpha (0.35f));
+    g.setColour (Porta::ui.bodyDark.withAlpha (0.35f));
     g.fillRect (getLocalBounds().reduced (0, 4));
-    g.setColour (Porta::bodyDark);
+    g.setColour (Porta::ui.bodyDark);
     g.fillRect (0, 6, 1, getHeight() - 12);
 
     // clip light
@@ -220,17 +379,19 @@ void MasterStrip::paint (juce::Graphics& g)
     }
     g.setColour (clipLit ? Porta::ledRed : Porta::ledRed.darker (0.8f).withSaturation (0.4f));
     g.fillEllipse (dot);
-    g.setColour (Porta::textDim);
+    g.setColour (Porta::ui.textDim);
     g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
     g.drawText ("CLIP", led.withTrimmedLeft (6.0f), juce::Justification::centredLeft);
 
     // dB scale beside the meter, using the meter's -60..0 dB mapping
+    if (! meter.isVisible())
+        return;
     const auto m = meter.getBounds().toFloat().reduced (0.0f, 2.0f);
     g.setFont (juce::FontOptions (10.5f));
     for (int db : { 0, -6, -12, -24, -36, -48 })
     {
         const float y = m.getBottom() - (float) (db + 60) / 60.0f * m.getHeight();
-        g.setColour (Porta::textDim);
+        g.setColour (Porta::ui.textDim);
         g.drawText (juce::String (db), juce::Rectangle<float> (m.getX() - 30.0f, y - 6.0f, 26.0f, 12.0f),
                     juce::Justification::centredRight);
         g.fillRect (m.getX() - 4.0f, y, 3.0f, 1.0f);
@@ -277,12 +438,12 @@ void TempoDisplay::change (double newBpm)
 void TempoDisplay::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
-    g.setColour (Porta::vfdBg);
+    g.setColour (Porta::ui.displayBg);
     g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (Porta::bodyDark);
+    g.setColour (Porta::ui.bodyDark);
     g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
 
-    const auto colour = Porta::vfdRed.withAlpha (lit ? 1.0f : 0.45f);
+    const auto colour = Porta::ui.display.withAlpha (lit ? 1.0f : 0.45f);
     auto label = r.removeFromBottom (16.0f);
     g.setColour (colour.withMultipliedAlpha (0.8f));
     g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 10.5f, juce::Font::bold));
@@ -330,10 +491,10 @@ void TempoDisplay::mouseDoubleClick (const juce::MouseEvent&)
     editor->setBounds (getLocalBounds().reduced (4).withTrimmedBottom (10));
     editor->setJustification (juce::Justification::centred);
     editor->setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 22.0f, juce::Font::bold));
-    editor->setColour (juce::TextEditor::backgroundColourId, Porta::vfdBg);
-    editor->setColour (juce::TextEditor::textColourId, Porta::vfdRed);
-    editor->setColour (juce::TextEditor::outlineColourId, Porta::vfdDim);
-    editor->setColour (juce::TextEditor::focusedOutlineColourId, Porta::vfdRed);
+    editor->setColour (juce::TextEditor::backgroundColourId, Porta::ui.displayBg);
+    editor->setColour (juce::TextEditor::textColourId, Porta::ui.display);
+    editor->setColour (juce::TextEditor::outlineColourId, Porta::ui.displayDim);
+    editor->setColour (juce::TextEditor::focusedOutlineColourId, Porta::ui.display);
     editor->setInputRestrictions (5, "0123456789.");
     editor->setText (juce::String (bpm, juce::approximatelyEqual (bpm, std::round (bpm)) ? 0 : 1), false);
     editor->selectAll();
@@ -598,9 +759,9 @@ void LoopIndicator::mouseUp (const juce::MouseEvent& e)
 void LoopIndicator::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
-    g.setColour (Porta::vfdBg);
+    g.setColour (Porta::ui.displayBg);
     g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (Porta::bodyDark.darker (0.3f));
+    g.setColour (Porta::ui.bodyDark.darker (0.3f));
     g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
 
     const auto bar = barArea();
@@ -619,15 +780,15 @@ void LoopIndicator::paint (juce::Graphics& g)
         const bool inLoop = valid && centre >= (double) in && centre < (double) out;
         const float x = bar.getX() + (float) s * segW;
 
-        g.setColour (Porta::vfdDim.withAlpha (inLoop ? 0.8f : 0.35f));
+        g.setColour (Porta::ui.displayDim.withAlpha (inLoop ? 0.8f : 0.35f));
         g.fillRect (x, bar.getY(), segW - 1.0f, bar.getHeight());
 
         const float peak = peaks[(size_t) s];
         const float level = overview != nullptr && overview->loudest > 0.0f ? juce::jmin (1.0f, peak / overview->loudest) : 0.0f;
         const float h = std::max (2.0f, level * bar.getHeight());
-        juce::Colour c = inLoop ? Porta::vfdRed.withAlpha (0.5f * glow) : Porta::vfdRed.withAlpha (0.28f);
+        juce::Colour c = inLoop ? Porta::ui.display.withAlpha (0.5f * glow) : Porta::ui.display.withAlpha (0.28f);
         if (inLoop && playheadInLoop && centre <= position)
-            c = Porta::vfdRed.withAlpha (glow);
+            c = Porta::ui.display.withAlpha (glow);
         g.setColour (c);
         g.fillRect (x, bar.getCentreY() - h * 0.5f, segW - 1.0f, h);
     }
@@ -641,7 +802,7 @@ void LoopIndicator::paint (juce::Graphics& g)
                                       [] (const TapeOverview::Hit& h, double v) { return (double) h.sample < v; });
         if (std::distance (first, last) <= (long) (bar.getWidth() / 5.0f))
         {
-            g.setColour (Porta::text.withAlpha (0.6f));
+            g.setColour (Porta::ui.text.withAlpha (0.6f));
             for (auto it = first; it != last; ++it)
                 g.fillRect (sampleToX ((double) it->sample) - 0.5f, bar.getBottom() - 6.0f, 1.0f, 9.0f);
         }
@@ -654,8 +815,8 @@ void LoopIndicator::paint (juce::Graphics& g)
         {
             const float x = sampleToX (sample);
             const bool hot = hover == which || drag == which || drag == Drag::move || drag == Drag::create;
-            g.setColour (hot && snapped ? Porta::text
-                         : hot ? Porta::knobOrange.brighter (0.3f) : Porta::knobOrange.withAlpha (0.85f));
+            g.setColour (hot && snapped ? Porta::ui.text
+                         : hot ? Porta::ui.accent.brighter (0.3f) : Porta::ui.accent.withAlpha (0.85f));
             g.fillRect (x - 1.5f, bar.getY() - 3.0f, 3.0f, bar.getHeight() + 6.0f);
             const float dir = which == Drag::in ? 1.0f : -1.0f;   // flags point into the loop
             juce::Path flag;
@@ -665,7 +826,7 @@ void LoopIndicator::paint (juce::Graphics& g)
     }
 
     // playhead, or an arrow at the edge when it's out of view
-    g.setColour (Porta::text.withAlpha (0.9f));
+    g.setColour (Porta::ui.text.withAlpha (0.9f));
     if (position >= viewStart && position <= viewEnd)
     {
         const float x = sampleToX (position);
@@ -685,7 +846,7 @@ void LoopIndicator::paint (juce::Graphics& g)
     // text row: in / status / out
     auto text = getLocalBounds().toFloat().reduced (10.0f, 3.0f).removeFromBottom (15.0f);
     g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::bold));
-    g.setColour (Porta::vfdRed.withAlpha (enabled ? 0.95f : 0.6f));
+    g.setColour (Porta::ui.display.withAlpha (enabled ? 0.95f : 0.6f));
 
     if (! valid)
     {
@@ -835,7 +996,7 @@ void TapeTimeline::paint (juce::Graphics& g)
     const double rate = TapeEngine::tapeRate;
 
     // tape: dark track
-    g.setColour (Porta::vfdBg);
+    g.setColour (Porta::ui.displayBg);
     g.fillRoundedRectangle (bar.expanded (1.0f), 2.0f);
 
     // recorded sections in green, brighter where more tracks have audio
@@ -886,7 +1047,7 @@ void TapeTimeline::paint (juce::Graphics& g)
     {
         const float x = sampleToX (t * rate);
         const bool major = std::fmod (t, tickSeconds * 3.0) < 0.001;
-        g.setColour (Porta::text.withAlpha (major ? 0.6f : 0.3f));
+        g.setColour (Porta::ui.text.withAlpha (major ? 0.6f : 0.3f));
         g.fillRect (x - 0.5f, bar.getBottom() + 1.0f, 1.0f, major ? 4.0f : 2.0f);
         if (major)
         {
@@ -911,7 +1072,7 @@ void TapeTimeline::paint (juce::Graphics& g)
 
     // playhead: line with a triangle on top, red while recording
     const float x = sampleToX (std::min (position, viewEnd));
-    g.setColour (recording ? Porta::ledRed : Porta::capCream);
+    g.setColour (recording ? Porta::ledRed : Porta::ui.capCream);
     g.fillRect (x - 1.0f, bar.getY() - 1.0f, 2.0f, bar.getHeight() + 2.0f);
     juce::Path head;
     head.addTriangle (x - 4.5f, bar.getY() - 4.0f, x + 4.5f, bar.getY() - 4.0f, x, bar.getY() + 1.0f);
@@ -926,17 +1087,15 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
     number.setText (juce::String (index + 1), juce::dontSendNotification);
     number.setJustificationType (juce::Justification::centred);
     number.setFont (juce::FontOptions (28.0f, juce::Font::bold));
-    number.setColour (juce::Label::textColourId, Colours::text);
     addAndMakeVisible (number);
+    vu.setCaption (juce::String (index + 1));
+    addChildComponent (vu);
 
     // Track name: double-click to edit. Empty shows a dimmed "Track N".
     name.setJustificationType (juce::Justification::centred);
     name.setFont (juce::FontOptions (14.0f, juce::Font::bold));
     name.setEditable (false, true, false);
     name.setTooltip ("Double-click to name this track");
-    name.setColour (juce::Label::textWhenEditingColourId, Porta::keyText);
-    name.setColour (juce::Label::backgroundWhenEditingColourId, Porta::capCream);
-    name.setColour (juce::Label::outlineWhenEditingColourId, Porta::knobOrange);
     name.onEditorShow = [this]
     {
         if (auto* ed = name.getCurrentTextEditor())
@@ -963,7 +1122,6 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
     addAndMakeVisible (input);
 
     format.setClickingTogglesState (true);
-    format.setColour (juce::TextButton::buttonOnColourId, Porta::knobBlue);
     format.onClick = [this]
     {
         const bool wantStereo = format.getToggleState();
@@ -1015,32 +1173,30 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
     pan.setRange (-1.0, 1.0);
     pan.setValue (tr.pan.load(), juce::dontSendNotification);
     pan.setDoubleClickReturnValue (true, 0.0);
-    pan.setColour (juce::Slider::rotarySliderFillColourId, Porta::knobGrey);
     pan.onValueChange = [this] { engine.track (index).pan = (float) pan.getValue(); };
 
     // GAIN / EQ / COMP knobs: double-click returns each to its neutral spot; hover for the value
-    auto setUpKnob = [this] (ChannelKnob& k, const juce::String& label, juce::Colour colour, double lowest, double highest,
+    auto setUpKnob = [this] (ChannelKnob& k, const juce::String& label, double lowest, double highest,
                              double neutral, std::function<juce::String (double)> text, std::function<juce::String()> tip)
     {
         k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         k.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         k.setRange (lowest, highest);
         k.setDoubleClickReturnValue (true, neutral);
-        k.setColour (juce::Slider::rotarySliderFillColourId, colour);
         k.textFromValueFunction = std::move (text);
         k.setPopupDisplayEnabled (true, true, getParentComponent() != nullptr ? getParentComponent() : this);
         k.describe = std::move (tip);
         addAndMakeVisible (k);
         knobLabels.push_back ({ &k, label });
     };
-    setUpKnob (gain, "GAIN", Porta::knobRed, -ChannelSettings::gainRangeDb, ChannelSettings::gainRangeDb, 0.0,
+    setUpKnob (gain, "GAIN", -ChannelSettings::gainRangeDb, ChannelSettings::gainRangeDb, 0.0,
                [] (double v) { return std::abs (v) < 0.05 ? juce::String ("0 dB") : (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; },
                [this]
                {
                    return "GAIN  " + gain.getTextFromValue (gain.getValue())
                         + "\nTurns the track up or down (up to 20 dB either way) before LO CUT, EQ and COMP. Playback only.";
                });
-    setUpKnob (eq, "EQ", Porta::knobBlue, -100.0, 100.0, 0.0,
+    setUpKnob (eq, "EQ", -100.0, 100.0, 0.0,
                [] (double v)
                {
                    if (std::abs (v) < 0.5) return juce::String ("Flat");
@@ -1059,7 +1215,7 @@ ChannelStrip::ChannelStrip (TapeEngine& e, TapeLibrary::UiState& u, int i) : eng
                                 "Right-click to move the pivot (low, mid, high). Playback only.";
                });
     eq.onMenu = [this] { showPivotMenu(); };
-    setUpKnob (comp, "COMP", Porta::knobTeal, 0.0, 100.0, 0.0, [] (double v) { return juce::String ((int) v) + "%"; },
+    setUpKnob (comp, "COMP", 0.0, 100.0, 0.0, [] (double v) { return juce::String ((int) v) + "%"; },
                [this]
                {
                    auto& t = engine.track (index);
@@ -1296,15 +1452,34 @@ void InputCorrections::resized()
 
 void InputCorrections::paint (juce::Graphics& g)
 {
-    g.setColour (Porta::bodyDark);
+    g.setColour (Porta::ui.bodyDark);
     g.fillRect (0, 0, getWidth(), 1);
+}
+
+void ChannelStrip::restyle()
+{
+    name.setColour (juce::Label::textWhenEditingColourId, Porta::ui.keyText);
+    name.setColour (juce::Label::backgroundWhenEditingColourId, Porta::ui.capCream);
+    name.setColour (juce::Label::outlineWhenEditingColourId, Porta::ui.accent);
+    format.setColour (juce::TextButton::buttonOnColourId, Porta::ui.keyOn);
+    gain.setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobGain);
+    eq.setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobEq);
+    comp.setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobComp);
+    pan.setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobPan);
+    const bool needles = Porta::look == Porta::Look::walnut;
+    vu.setVisible (needles);
+    meter.setVisible (! needles);
+    number.setVisible (! needles);
+    showName();
+    resized();
+    repaint();
 }
 
 void ChannelStrip::showName()
 {
     const auto& n = ui.trackNames[(size_t) index];
     name.setText (n.isNotEmpty() ? n : "Track " + juce::String (index + 1), juce::dontSendNotification);
-    name.setColour (juce::Label::textColourId, n.isNotEmpty() ? Porta::text : Porta::textDim.withAlpha (0.6f));
+    name.setColour (juce::Label::textColourId, n.isNotEmpty() ? Porta::ui.text : Porta::ui.textDim.withAlpha (0.6f));
 }
 
 void ChannelStrip::syncFromEngine()
@@ -1328,7 +1503,14 @@ void ChannelStrip::refresh()
 {
     auto& tr = engine.track (index);
     const bool stereo = tr.stereo.load();
-    meter.setLevels (tr.peak[0].exchange (0.0f), tr.peak[1].exchange (0.0f), stereo);
+    const float peakL = tr.peak[0].exchange (0.0f), peakR = tr.peak[1].exchange (0.0f);
+    meter.setLevels (peakL, peakR, stereo);
+    {
+        const int n = tr.sumCount.exchange (0);
+        const float rmsL = takeRms (tr.sumSquares[0], n), rmsR = takeRms (tr.sumSquares[1], n);
+        if (vu.isVisible())
+            vu.push (stereo ? std::max (rmsL, rmsR) : rmsL, stereo ? std::max (peakL, peakR) : peakL);
+    }
 
     // green = playing back tape, amber = armed (showing the input), red = recording onto tape
     const bool armed = tr.armed.load();
@@ -1364,16 +1546,16 @@ void ChannelStrip::paint (juce::Graphics& g)
 {
     // Channel dividers pressed into the panel: a dark groove with a light edge.
     auto r = getLocalBounds();
-    g.setColour (Porta::bodyDark);
+    g.setColour (Porta::ui.bodyDark);
     g.fillRect (r.getRight() - 2, r.getY() + 6, 1, r.getHeight() - 12);
-    g.setColour (Porta::bodyLight);
+    g.setColour (Porta::ui.bodyLight);
     g.fillRect (r.getRight() - 1, r.getY() + 6, 1, r.getHeight() - 12);
 
     // knob captions under each knob
     g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
     for (auto& [knob, label] : knobLabels)
     {
-        g.setColour (Porta::textDim);
+        g.setColour (Porta::ui.textDim);
         g.drawText (label, knob->getBounds().withY (knob->getBottom() - 1).withHeight (12), juce::Justification::centred);
     }
 
@@ -1414,7 +1596,16 @@ void ChannelStrip::showPivotMenu()
 void ChannelStrip::resized()
 {
     auto r = getLocalBounds().reduced (10);
-    number.setBounds (r.removeFromTop (30));
+    const bool needles = vu.isVisible();
+    if (needles)
+    {
+        vu.setBounds (r.removeFromTop (62));
+        r.removeFromTop (2);
+    }
+    else
+    {
+        number.setBounds (r.removeFromTop (30));
+    }
     name.setBounds (r.removeFromTop (22).reduced (2, 0));
     format.setBounds (r.removeFromTop (24));
     r.removeFromTop (6);
@@ -1443,7 +1634,8 @@ void ChannelStrip::resized()
         solo.setBounds (row.withTrimmedLeft (3));
     }
     r.removeFromBottom (6);
-    meter.setBounds (r.removeFromRight (16));
+    if (! needles)
+        meter.setBounds (r.removeFromRight (16));
     fader.setBounds (r);
 }
 
@@ -1478,16 +1670,11 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
         addAndMakeVisible (strips.add (new ChannelStrip (engine, uiState, i)));
 
     counter.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 40.0f, juce::Font::bold));
-    counter.setColour (juce::Label::textColourId, Porta::vfdRed);
-    counter.setColour (juce::Label::backgroundColourId, Porta::vfdBg);
-    counter.setColour (juce::Label::outlineColourId, Porta::bodyDark);
     counter.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (counter);
 
-    status.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.7f));
     addAndMakeVisible (status);
 
-    pitchLabel.setColour (juce::Label::textColourId, Colours::text);
     addAndMakeVisible (pitchLabel);
     // in semitones: an octave either way (tape speed half to double)
     pitch.setRange (TapeEngine::semitonesForVarispeed (TapeEngine::minVarispeed),
@@ -1514,7 +1701,6 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     addAndMakeVisible (pitchMarkers);
 
 
-    latencyLabel.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.7f));
     addAndMakeVisible (latencyLabel);
     latencyTrim.setRange (-100.0, 300.0, 0.1);
     latencyTrim.setTextValueSuffix (" ms");
@@ -1532,7 +1718,6 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     calibrateButton.setTooltip ("Measure the overdub latency with a loopback cable or mic");
     calibrateButton.onClick = [this] { showCalibration(); };
     addAndMakeVisible (calibrateButton);
-    calibrationState.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.7f));
     calibrationState.setFont (juce::FontOptions (13.0f));
     addAndMakeVisible (calibrationState);
 
@@ -1568,7 +1753,6 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
         settingsFile->setValue ("snapToHits", snapToHits.getToggleState());
     };
     snapToHits.setWantsKeyboardFocus (false);
-    snapToHits.setColour (juce::ToggleButton::textColourId, Porta::textDim);
     addAndMakeVisible (snapToHits);
 
     // click
@@ -1589,7 +1773,6 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     addAndMakeVisible (grooveBox);
     clickLevel.setRange (0.0, 100.0, 1.0);
     clickLevel.setDoubleClickReturnValue (true, 50.0);
-    clickLevel.setColour (juce::Slider::rotarySliderFillColourId, Porta::knobGreen);
     clickLevel.textFromValueFunction = [] (double v) { return juce::String ((int) v) + "%"; };
     clickLevel.setPopupDisplayEnabled (true, true, this);
     clickLevel.setTooltip ("Click level");
@@ -1604,7 +1787,6 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     keepKnob.setRange (0.0, 100.0, 1.0);
     keepKnob.setValue (100.0, juce::dontSendNotification);
     keepKnob.setDoubleClickReturnValue (true, 100.0);
-    keepKnob.setColour (juce::Slider::rotarySliderFillColourId, Porta::knobOrange);
     keepKnob.setTooltip ("Sound-on-sound: how much of the existing tape survives each pass. "
                          "100% stacks layers; lower fades older layers out.");
     keepKnob.textFromValueFunction = [] (double v) { return juce::String ((int) v) + "%"; };
@@ -1618,7 +1800,6 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     addAndMakeVisible (master);
     addAndMakeVisible (loopIndicator);
     addAndMakeVisible (timeline);
-    tapeLabel.setColour (juce::Label::textColourId, Colours::text);
     tapeLabel.setFont (pitchLabel.getFont());
     addAndMakeVisible (tapeLabel);
 
@@ -1644,7 +1825,6 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     addAndMakeVisible (monitorInputs);
 
     exportVarispeed.setToggleState (true, juce::dontSendNotification);
-    exportVarispeed.setColour (juce::ToggleButton::textColourId, Colours::text);
     addAndMakeVisible (exportVarispeed);
 
     exportTap.addItem ("Raw (as recorded)", 1 + (int) TapeEngine::StemTap::raw);
@@ -1659,9 +1839,23 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     exportTap.onChange = [this] { settingsFile->setValue ("exportTap", exportTap.getSelectedId()); };
     exportTap.setWantsKeyboardFocus (false);
     addAndMakeVisible (exportTap);
-    exportTapLabel.setColour (juce::Label::textColourId, Colours::text);
     exportTapLabel.setFont (juce::FontOptions (14.0f));
     addAndMakeVisible (exportTapLabel);
+
+    lookBox.addItem ("Slate blue", 1 + (int) Porta::Look::slate);
+    lookBox.addItem ("Walnut brown", 1 + (int) Porta::Look::walnut);
+    lookBox.setSelectedId (juce::jlimit (1, 2, settingsFile->getIntValue ("look", 1)), juce::dontSendNotification);
+    lookBox.setTooltip ("The panel's colours");
+    lookBox.onChange = [this]
+    {
+        settingsFile->setValue ("look", lookBox.getSelectedId());
+        applyLook();
+    };
+    lookBox.setWantsKeyboardFocus (false);
+    addAndMakeVisible (lookBox);
+    lookLabel.setFont (juce::FontOptions (14.0f));
+    addAndMakeVisible (lookLabel);
+    applyLook();
 
     setWantsKeyboardFocus (true);
     setSize (1440, 800);
@@ -1895,7 +2089,7 @@ void MainComponent::showAudioSettings()
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (content);
     o.dialogTitle = "Audio Settings";
-    o.dialogBackgroundColour = Colours::panel;
+    o.dialogBackgroundColour = Porta::ui.body;
     o.escapeKeyTriggersCloseButton = true;
     o.useNativeTitleBar = true;
     o.resizable = false;
@@ -2085,6 +2279,8 @@ void MainComponent::refreshRack()
 void MainComponent::parentHierarchyChanged()
 {
     refreshRack();
+    if (auto* window = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent()))
+        window->setBackgroundColour (Porta::ui.body);
 }
 
 void MainComponent::openInitialTape()
@@ -2243,15 +2439,39 @@ void MainComponent::deleteTape (const juce::File& folder)
         }));
 }
 
+void MainComponent::applyLook()
+{
+    Porta::setLook (lookBox.getSelectedId() == 1 + (int) Porta::Look::walnut ? Porta::Look::walnut : Porta::Look::slate);
+    if (auto* laf = dynamic_cast<PortaLookAndFeel*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
+        laf->applyPalette();
+
+    const auto& p = Porta::ui;
+    counter.setColour (juce::Label::textColourId, p.display);
+    counter.setColour (juce::Label::backgroundColourId, p.displayBg);
+    counter.setColour (juce::Label::outlineColourId, p.bodyDark);
+    for (auto* l : { &status, &latencyLabel, &calibrationState })
+        l->setColour (juce::Label::textColourId, p.text.withAlpha (0.7f));
+    snapToHits.setColour (juce::ToggleButton::textColourId, p.textDim);
+    clickLevel.setColour (juce::Slider::rotarySliderFillColourId, p.knobClick);
+    keepKnob.setColour (juce::Slider::rotarySliderFillColourId, p.accent);
+    master.restyle();
+    for (auto* s : strips)
+        s->restyle();
+
+    if (auto* window = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent()))
+        window->setBackgroundColour (p.body);
+    sendLookAndFeelChange();   // repaints everything, and refreshes colours the look-and-feel hands out
+}
+
 void MainComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (Porta::body);
+    g.fillAll (Porta::ui.body);
 
     // Slightly recessed bands behind the display/pitch area and the transport, like the panel's sections.
-    g.setColour (Porta::bodyDark.withAlpha (0.55f));
+    g.setColour (Porta::ui.bodyDark.withAlpha (0.55f));
     g.fillRect (topBand);
     g.fillRect (bottomBand);
-    g.setColour (Porta::bodyLight.withAlpha (0.6f));
+    g.setColour (Porta::ui.bodyLight.withAlpha (0.6f));
     g.fillRect (topBand.getX(), topBand.getBottom(), topBand.getWidth(), 1);
     g.fillRect (bottomBand.getX(), bottomBand.getY(), bottomBand.getWidth(), 1);
 
@@ -2259,11 +2479,11 @@ void MainComponent::paint (juce::Graphics& g)
     for (auto [panel, name] : { std::pair { transportPanel, "TRANSPORT" }, std::pair { loopPanel, "LOOP" } })
     {
         const auto p = panel.toFloat();
-        g.setColour (Porta::bodyDark.darker (0.25f).withAlpha (0.7f));
+        g.setColour (Porta::ui.bodyDark.darker (0.25f).withAlpha (0.7f));
         g.fillRoundedRectangle (p, 6.0f);
-        g.setColour (Porta::bodyLight.withAlpha (0.5f));
+        g.setColour (Porta::ui.bodyLight.withAlpha (0.5f));
         g.drawRoundedRectangle (p.reduced (0.5f), 6.0f, 1.0f);
-        g.setColour (Porta::textDim);
+        g.setColour (Porta::ui.textDim);
         g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
         g.drawText (name, panel.reduced (12, 5).removeFromTop (14), juce::Justification::centredLeft);
     }
@@ -2275,8 +2495,14 @@ void MainComponent::resized()
     rack.setBounds (r.removeFromLeft (250));
 
     // export + audio settings live at the foot of the rack
-    rack.setFooterHeight (176);
+    rack.setFooterHeight (210);
     auto footer = rack.getFooterArea() + rack.getPosition();
+    {
+        auto row = footer.removeFromTop (26);
+        lookLabel.setBounds (row.removeFromLeft (50));
+        lookBox.setBounds (row);
+        footer.removeFromTop (8);
+    }
     monitorInputs.setBounds (footer.removeFromTop (26));
     footer.removeFromTop (10);
     exportVarispeed.setBounds (footer.removeFromTop (26));

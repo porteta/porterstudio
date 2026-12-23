@@ -98,7 +98,7 @@ public:
     {
     public:
         explicit MainWindow (const juce::String& name)
-            : DocumentWindow (name, Porta::body, DocumentWindow::allButtons)
+            : DocumentWindow (name, Porta::ui.body, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);

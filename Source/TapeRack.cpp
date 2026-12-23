@@ -13,7 +13,6 @@ namespace
 TapeRack::TapeRack()
 {
     title.setFont (juce::FontOptions (15.0f, juce::Font::bold));
-    title.setColour (juce::Label::textColourId, Porta::text);
     addAndMakeVisible (title);
 
     newButton.onClick = [this] { if (onNew) onNew(); };
@@ -61,8 +60,8 @@ juce::Rectangle<float> TapeRack::shellArea (int width, int height)
 void TapeRack::paint (juce::Graphics& g)
 {
     // a recessed shelf
-    g.fillAll (Porta::bodyDark);
-    g.setColour (Porta::bodyLight.withAlpha (0.6f));
+    g.fillAll (Porta::ui.bodyDark);
+    g.setColour (Porta::ui.bodyLight.withAlpha (0.6f));
     g.fillRect (getWidth() - 1, 0, 1, getHeight());
     if (footerHeight > 0)
         g.fillRect (10, getFooterArea().getY() - 8, getWidth() - 20, 1);
@@ -99,7 +98,7 @@ void TapeRack::paintListBoxItem (int row, juce::Graphics& g, int width, int heig
     if (isLoaded)   // stays put: it marks the machine, not the tape
     {
         // in-the-machine marker: amber bar and LED
-        g.setColour (Porta::knobOrange);
+        g.setColour (Porta::ui.accent);
         g.fillRoundedRectangle (shell.withWidth (5.0f).reduced (0.0f, 4.0f).translated (3.0f, 0.0f), 2.0f);
     }
 
@@ -110,19 +109,19 @@ void TapeRack::paintListBoxItem (int row, juce::Graphics& g, int width, int heig
     if (upsideDown)
         g.addTransform (juce::AffineTransform::rotation (juce::MathConstants<float>::pi, label.getCentreX(), label.getCentreY()));
 
-    g.setColour (Porta::capCream);
+    g.setColour (Porta::ui.capCream);
     g.fillRoundedRectangle (label, 2.0f);
     // the red stripe along the bottom of a cassette label
-    g.setColour (Porta::capLine.withAlpha (0.8f));
+    g.setColour (Porta::ui.capLine.withAlpha (0.8f));
     g.fillRect (label.removeFromBottom (7.0f).removeFromTop (3.0f));
 
     auto text = label.reduced (7.0f, 1.0f);
-    g.setColour (Porta::keyText);
+    g.setColour (Porta::ui.keyText);
     g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
     auto nameText = tape.name + (isLoaded && loadedDirty ? "  *" : "");
     g.drawFittedText (nameText, text.removeFromTop (20.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
 
-    g.setColour (Porta::keyText.withAlpha (0.65f));
+    g.setColour (Porta::ui.keyText.withAlpha (0.65f));
     g.setFont (juce::FontOptions (11.5f));
     const auto details = formatLength (tape.lengthSeconds) + "   "
                        + tape.modified.formatted ("%b %d, %Y");
