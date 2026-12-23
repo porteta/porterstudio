@@ -396,6 +396,14 @@ int main()
         double ph = 0;
         e.setLoopPoints ((int64_t) (2.0 * fs), (int64_t) (1.0 * fs));   // reversed on purpose
         ok &= check ("setLoopPoints orders in/out (in s)", e.getLoopInCounterSeconds(), 1.0, 1e-9);
+        {
+            TapeEngine c;
+            c.setLoopPoints (48000, 96000);
+            c.setLoopEnabled (true);
+            c.clearLoop();
+            ok &= check ("clearLoop: no points, loop off",
+                         c.hasLoopIn() || c.hasValidLoop() || c.isLoopEnabled() ? 1 : 0, 0, 0);
+        }
         e.setLoopEnabled (true);
         e.play();               run (e, 1.6, 0, ph);
         ok &= check ("playing inside 1-2 s loop", (e.getAbsoluteSeconds() >= 1.0 && e.getAbsoluteSeconds() < 2.0) ? 1 : 0, 1, 0);
@@ -1394,6 +1402,16 @@ int main()
         else
             ok &= check ("stems raw: exported", 0.0, 1.0, 0.0);
         folder.deleteRecursively();
+    }
+
+    {
+        // the bar grid follows the click: 120 bpm 4/4 = 2 s bars
+        TapeEngine e;
+        e.metronome.bpm = 120.0;
+        ok &= check ("bars: length at 120", e.barLengthSamples(), 96000.0, 1e-6);
+        ok &= check ("bars: nearest bar line", e.nearestBarLine (100000.0), 96000.0, 1e-6);
+        e.metronome.groove = Metronome::click34;
+        ok &= check ("bars: 3/4 bar", e.barLengthSamples(), 72000.0, 1e-6);
     }
 
     std::printf (ok ? "\nAll engine checks passed.\n" : "\nSOME CHECKS FAILED.\n");

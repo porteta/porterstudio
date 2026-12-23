@@ -134,6 +134,14 @@ void TapeEngine::setLoopPoints (int64_t newIn, int64_t newOut)
     loopEdited = true;
 }
 
+void TapeEngine::clearLoop()
+{
+    loopEnabled = false;
+    loopIn = -1;
+    loopOut = -1;
+    loopEdited = true;
+}
+
 void TapeEngine::locateTo (double tapeSample)
 {
     if (recordEngaged)
@@ -810,4 +818,22 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
     }
 
     return written > 0 ? juce::Result::ok() : juce::Result::fail ("Nothing has been recorded yet.");
+}
+
+//==============================================================================
+// The click's bar grid
+
+double TapeEngine::barLengthSamples() const
+{
+    const int g = juce::jlimit (0, Metronome::numGrooves - 1, metronome.groove.load());
+    return Metronome::stepLength (metronome.bpm.load(), g, tapeRate) * Metronome::stepsPerBar (g);
+}
+
+double TapeEngine::nearestBarLine (double tapeSample) const
+{
+    const double len = barLengthSamples(), origin = clickOrigin.load();
+    auto bar = origin + std::round ((tapeSample - origin) / len) * len;
+    while (bar < 0.0)
+        bar += len;
+    return std::min (bar, (double) (tapeLength - 4));
 }

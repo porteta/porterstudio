@@ -136,6 +136,7 @@ public:
     void setLoopIn (int64_t sample);    // tape samples; swaps with OUT if it passes it
     void setLoopOut (int64_t sample);
     void setLoopPoints (int64_t newIn, int64_t newOut);   // tape samples; ordered + clamped
+    void clearLoop();                                      // no IN or OUT, and LOOP off
     void setLoopEnabled (bool shouldLoop)   { loopEnabled = shouldLoop; }
     void locateTo (double tapeSample);                     // move the playhead (ignored while recording)
     bool isLoopEnabled() const              { return loopEnabled.load(); }
@@ -161,6 +162,10 @@ public:
     bool isFlipped() const                  { return flipped.load(); }
     double getClickOrigin() const           { return clickOrigin.load(); }
     void setFlipStateDirect (bool isFlipped, double origin) { flipped = isFlipped; clickOrigin = origin; }   // swap only
+
+    // The click's bar grid on the tape (bar 1 at the click origin), in tape samples.
+    double barLengthSamples() const;
+    double nearestBarLine (double tapeSample) const;
 
     // ---- Tape swapping / persistence (message thread) ----
     // beginSwap() silences the engine and waits for the audio thread to let go of the tape;
@@ -205,6 +210,7 @@ private:
     void locateToLoopInIfOutside();
     std::array<Track, numTracks> tracks;
     std::array<std::array<float*, 2>, numTracks> tape {};   // [track][channel]
+
     int64_t tapeLength = 0;
 
     std::atomic<Mode> mode { Mode::stopped };

@@ -196,22 +196,33 @@ private:
     bool clipLit = false;
 };
 
+// Where loop marks land when placed: on the click's bar lines, on hits found in what's recorded,
+// or anywhere. Option places freely whatever the setting.
+enum class SnapMode { bars = 1, hits, off };
+
+// A length of tape as text: "2 BARS  5.22 s" when it's a whole number of the click's bars, else "5.22 s".
+juce::String tapeLengthText (const TapeEngine&, int64_t samples);
+
 // The LOOP panel's bar: the tape's waveform around the loop, with ticks on the hits (drum hits,
 // picked notes) found in it. Drag the IN/OUT handles to resize, drag inside the loop to move it,
-// drag outside to draw a new one, click to locate. Handles snap to hits unless snapping is off or
-// Option is held; Shift = fine adjustment (no snapping).
+// drag outside to draw a new one, click to locate. Handles snap (to bars or hits) unless snapping
+// is off or Option is held; Shift = fine adjustment (no snapping). The SNAP label in the top right
+// shows where they snap; clicking it steps through hits, bars and off.
 class LoopIndicator : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     LoopIndicator (TapeEngine&, TapeAnalyser&);
     void refresh();
-    void setSnapToHits (bool shouldSnap)   { snapToHits = shouldSnap; }
+    void setSnapMode (SnapMode m)          { snapMode = m; repaint(); }
+    std::function<void (SnapMode)> onSnapChange;   // the SNAP label (top right) was clicked to the next mode
+    juce::String getTooltip() override;
     void paint (juce::Graphics&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;   // inside the loop: clear it
 
 private:
     enum class Drag { none, in, out, move, create };
@@ -220,6 +231,8 @@ private:
     double xToSample (float x) const;
     float sampleToX (double sample) const;
     Drag hitTest (float x) const;
+    juce::Rectangle<float> snapArea() const;   // the SNAP label, top right
+    bool clickedSnap = false;
     void updateView();
     void pullFromEngine();
     const std::vector<float>& columnPeaks (int count);   // waveform peak per drawn column
@@ -228,7 +241,8 @@ private:
     TapeAnalyser& analyser;
     std::shared_ptr<const TapeOverview> overview;
     uint32_t overviewVersion = 0;
-    bool snapToHits = true, snapped = false;
+    SnapMode snapMode = SnapMode::bars;
+    bool snapped = false;
 
     std::vector<float> columns;
     double columnsStart = -1.0, columnsEnd = -1.0;
@@ -253,15 +267,29 @@ class TapeTimeline : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     explicit TapeTimeline (TapeEngine&);
+    void setSnapMode (SnapMode m)          { snapMode = m; }
     void refresh();
     void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;   // inside the loop: clear it
 
 private:
     juce::Rectangle<float> barArea() const;
     double xToSample (float x) const;
     float sampleToX (double sample) const;
+
+    // a drag on empty tape draws a loop; on a loop edge it moves that edge; on the playhead it scrubs
+    enum class Drag { none, in, out, scrub, create };
+    Drag hitTest (float x) const;
+    Drag drag = Drag::none;
+    bool dragMoved = false;
+    float dragStartX = 0.0f;
+    double dragStartSample = 0.0;
+    int64_t dragStartIn = 0, dragStartOut = 0;
+    SnapMode snapMode = SnapMode::bars;
 
     TapeEngine& engine;
     void rescanTrack (int t);
@@ -361,7 +389,9 @@ private:
     juce::ComboBox lookBox;     // Porta::Look + 1, saved as "look"
     void applyLook();
     juce::ToggleButton monitorInputs { "Monitor inputs through PorterStudio" };
-    juce::ToggleButton snapToHits { "SNAP TO HITS" };
+    SnapMode snap = SnapMode::hits;   // shown and changed in the LOOP window; saved as "loopSnap"
+    SnapMode snapMode() const   { return snap; }
+    void setSnap (SnapMode);
 
     // click / metronome (top right)
     TempoDisplay tempo;

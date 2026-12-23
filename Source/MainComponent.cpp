@@ -529,8 +529,10 @@ void TempoDisplay::finishEditing (bool apply)
 LoopIndicator::LoopIndicator (TapeEngine& e, TapeAnalyser& a) : engine (e), analyser (a)
 {
     setTooltip ("Drag the IN / OUT handles to resize the loop, drag inside it to move it, "
-                "drag elsewhere to draw a new loop, click to move the tape there. Ticks mark the hits; "
-                "with SNAP TO HITS on, handles snap to them. Hold Option to place freely, Shift for fine moves.");
+                "drag elsewhere to draw a new loop, click to move the tape there. Ticks mark the hits. "
+                "The SNAP menu says where handles land: on bar lines (from the click's tempo), on hits, or anywhere. "
+                "Hold Option to place freely, Shift for fine moves. "
+                "Double-click inside the loop to clear it.");
     updateView();
 }
 
@@ -647,8 +649,33 @@ LoopIndicator::Drag LoopIndicator::hitTest (float x) const
     return Drag::create;
 }
 
+juce::Rectangle<float> LoopIndicator::snapArea() const
+{
+    const auto bar = barArea();
+    return { bar.getRight() - 96.0f, bar.getY() + 1.0f, 96.0f, 15.0f };
+}
+
+juce::String LoopIndicator::getTooltip()
+{
+    if (snapArea().contains (getMouseXYRelative().toFloat()))
+        return "Where loop marks land, from the keys or by dragging. Click to step through: "
+               "HITS (drum hits or picked notes in what's recorded), BARS (the click's bar lines, from its tempo "
+               "and time signature, even with the click off) and OFF. Hold Option to place a mark freely.";
+    return SettableTooltipClient::getTooltip();
+}
+
 void LoopIndicator::mouseMove (const juce::MouseEvent& e)
 {
+    if (snapArea().contains (e.position))
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        if (hover != Drag::none)
+        {
+            hover = Drag::none;
+            repaint();
+        }
+        return;
+    }
     const auto h = hitTest ((float) e.x);
     setMouseCursor (h == Drag::in || h == Drag::out ? juce::MouseCursor::LeftRightResizeCursor
                   : h == Drag::move                 ? juce::MouseCursor::DraggingHandCursor
@@ -668,6 +695,17 @@ void LoopIndicator::mouseExit (const juce::MouseEvent&)
 
 void LoopIndicator::mouseDown (const juce::MouseEvent& e)
 {
+    clickedSnap = snapArea().contains (e.position);
+    if (clickedSnap)
+    {
+        // hits -> bars -> off -> hits
+        const auto next = snapMode == SnapMode::hits ? SnapMode::bars : snapMode == SnapMode::bars ? SnapMode::off : SnapMode::hits;
+        if (onSnapChange != nullptr)
+            onSnapChange (next);
+        else
+            setSnapMode (next);
+        return;
+    }
     pullFromEngine();
     drag = hitTest ((float) e.x);
     dragMoved = false;
@@ -679,6 +717,8 @@ void LoopIndicator::mouseDown (const juce::MouseEvent& e)
 
 void LoopIndicator::mouseDrag (const juce::MouseEvent& e)
 {
+    if (clickedSnap)
+        return;
     if (! dragMoved && std::abs (e.getDistanceFromDragStartX()) < 3)
         return;
     dragMoved = true;
@@ -690,12 +730,19 @@ void LoopIndicator::mouseDrag (const juce::MouseEvent& e)
     const auto minLen = (int64_t) (TapeEngine::minLoopSeconds * TapeEngine::tapeRate);
     const auto lastSample = engine.getTapeLength() - 4;
 
-    // pull a point onto a hit within 8 pixels of it
-    const bool snapping = snapToHits && overview != nullptr && ! e.mods.isAltDown() && ! e.mods.isShiftDown();
+    // pull a point onto the nearest bar line, or onto a hit within 8 pixels of it
+    const bool free = e.mods.isAltDown() || e.mods.isShiftDown();
+    const bool toBars = snapMode == SnapMode::bars && ! free;
+    const bool snapping = snapMode == SnapMode::hits && overview != nullptr && ! free;
     const double radius = 8.0 * samplesPerPixel;
     snapped = false;
     auto snap = [&] (int64_t sample) -> int64_t
     {
+        if (toBars)
+        {
+            snapped = true;
+            return (int64_t) std::llround (engine.nearestBarLine ((double) sample));
+        }
         if (snapping)
             if (auto* hit = overview->nearestHit ((double) sample, (double) sample - radius, (double) sample + radius))
             {
@@ -746,6 +793,11 @@ void LoopIndicator::mouseDrag (const juce::MouseEvent& e)
 
 void LoopIndicator::mouseUp (const juce::MouseEvent& e)
 {
+    if (clickedSnap)
+    {
+        clickedSnap = false;
+        return;
+    }
     if (! dragMoved)
         engine.locateTo (xToSample ((float) e.x));   // a click moves the tape there
 
@@ -754,6 +806,21 @@ void LoopIndicator::mouseUp (const juce::MouseEvent& e)
     pullFromEngine();
     updateView();
     repaint();
+}
+
+void LoopIndicator::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (snapArea().contains (e.position))
+        return;
+    pullFromEngine();
+    const double s = xToSample ((float) e.x);
+    if (valid && s > (double) in && s < (double) out)
+    {
+        engine.clearLoop();
+        pullFromEngine();
+        updateView();
+        repaint();
+    }
 }
 
 void LoopIndicator::paint (juce::Graphics& g)
@@ -843,6 +910,17 @@ void LoopIndicator::paint (juce::Graphics& g)
         g.fillPath (arrow);
     }
 
+    // SNAP label, top right, in green on a patch of the display so the waveform doesn't show through
+    {
+        const auto area = snapArea();
+        g.setColour (Porta::ui.displayBg.withAlpha (0.85f));
+        g.fillRect (area);
+        g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::bold));
+        g.setColour (Porta::ledGreen);
+        g.drawText (snapMode == SnapMode::hits ? "SNAP: HITS" : snapMode == SnapMode::bars ? "SNAP: BARS" : "SNAP: OFF",
+                    area.withTrimmedRight (3.0f), juce::Justification::centredRight);
+    }
+
     // text row: in / status / out
     auto text = getLocalBounds().toFloat().reduced (10.0f, 3.0f).removeFromBottom (15.0f);
     g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::bold));
@@ -858,7 +936,7 @@ void LoopIndicator::paint (juce::Graphics& g)
     g.drawText ("IN " + formatCounter (engine.getLoopInCounterSeconds()), text, juce::Justification::centredLeft);
     g.drawText (formatCounter (engine.getLoopOutCounterSeconds()) + " OUT", text, juce::Justification::centredRight);
 
-    const auto lenText = juce::String (loopLen / TapeEngine::tapeRate, 2) + " s";
+    const auto lenText = tapeLengthText (engine, (int64_t) loopLen);
     juce::String state = drag != Drag::none && dragMoved ? "LENGTH " + lenText + (snapped ? "  SNAP" : "")
                        : ! enabled ? "LOOP OFF  " + lenText
                        : recording ? (sos ? "LAYER " + juce::String (passes + 1) : "REPLACING")
@@ -869,8 +947,9 @@ void LoopIndicator::paint (juce::Graphics& g)
 //==============================================================================
 TapeTimeline::TapeTimeline (TapeEngine& e) : engine (e)
 {
-    setTooltip ("The whole tape. Click or drag to move the tape there.");
-    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    setTooltip ("The whole tape. Click to move the tape there, drag the playhead to scrub. "
+                "Drag across the tape to draw a loop, or drag a loop edge to move it (Shift for finer steps). "
+                "Double-click inside the loop to clear it.");
 }
 
 void TapeTimeline::refresh()
@@ -980,14 +1059,94 @@ float TapeTimeline::sampleToX (double sample) const
     return bar.getX() + (float) (sample / viewEnd) * bar.getWidth();
 }
 
+TapeTimeline::Drag TapeTimeline::hitTest (float x) const
+{
+    constexpr float grab = 6.0f;
+    if (loopValid)
+    {
+        const float di = std::abs (x - sampleToX ((double) in)), dout = std::abs (x - sampleToX ((double) out));
+        if (std::min (di, dout) <= grab)
+            return di <= dout ? Drag::in : Drag::out;
+    }
+    if (std::abs (x - sampleToX (std::min (position, viewEnd))) <= grab)
+        return Drag::scrub;
+    return Drag::create;
+}
+
+void TapeTimeline::mouseMove (const juce::MouseEvent& e)
+{
+    const auto h = hitTest ((float) e.x);
+    setMouseCursor (h == Drag::in || h == Drag::out ? juce::MouseCursor::LeftRightResizeCursor
+                  : h == Drag::scrub                ? juce::MouseCursor::DraggingHandCursor
+                                                    : juce::MouseCursor::CrosshairCursor);
+}
+
 void TapeTimeline::mouseDown (const juce::MouseEvent& e)
 {
-    engine.locateTo (xToSample ((float) e.x));   // ignored while recording
+    refresh();
+    drag = hitTest ((float) e.x);
+    dragMoved = false;
+    dragStartX = (float) e.x;
+    dragStartSample = xToSample ((float) e.x);
+    dragStartIn = in;
+    dragStartOut = out;
+    if (drag == Drag::scrub)
+        engine.locateTo (dragStartSample);   // ignored while recording
 }
 
 void TapeTimeline::mouseDrag (const juce::MouseEvent& e)
 {
-    engine.locateTo (xToSample ((float) e.x));
+    if (drag == Drag::scrub)
+    {
+        engine.locateTo (xToSample ((float) e.x));
+        return;
+    }
+    if (! dragMoved && std::abs (e.getDistanceFromDragStartX()) < 3)
+        return;
+    dragMoved = true;
+
+    const double samplesPerPixel = viewEnd / barArea().getWidth();
+    const double fine = e.mods.isShiftDown() ? 0.1 : 1.0;
+    const auto delta = (int64_t) std::llround (((double) e.x - dragStartX) * samplesPerPixel * fine);
+    const auto minLen = (int64_t) (TapeEngine::minLoopSeconds * TapeEngine::tapeRate);
+    const bool toBars = snapMode == SnapMode::bars && ! e.mods.isAltDown();
+    auto snap = [&] (double sample) { return (int64_t) std::llround (toBars ? engine.nearestBarLine (sample) : sample); };
+
+    switch (drag)
+    {
+        case Drag::in:
+            engine.setLoopPoints (std::min (snap ((double) (dragStartIn + delta)), dragStartOut - minLen), dragStartOut);
+            break;
+        case Drag::out:
+            engine.setLoopPoints (dragStartIn, std::max (snap ((double) (dragStartOut + delta)), dragStartIn + minLen));
+            break;
+        case Drag::create:
+            engine.setLoopPoints (snap (dragStartSample), snap (xToSample ((float) e.x)));
+            engine.setLoopEnabled (true);   // drawing a loop means you want to loop it
+            break;
+        case Drag::scrub:
+        case Drag::none:
+            break;
+    }
+    refresh();
+}
+
+void TapeTimeline::mouseUp (const juce::MouseEvent& e)
+{
+    if (! dragMoved && drag != Drag::scrub)
+        engine.locateTo (xToSample ((float) e.x));   // a click moves the tape there
+    drag = Drag::none;
+}
+
+void TapeTimeline::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    refresh();
+    const double s = xToSample ((float) e.x);
+    if (loopValid && s > (double) in && s < (double) out)
+    {
+        engine.clearLoop();
+        refresh();
+    }
 }
 
 void TapeTimeline::paint (juce::Graphics& g)
@@ -1743,17 +1902,9 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     loopOutButton.setTooltip ("Set the loop end at the current tape position (O). With SNAP TO HITS on, "
                               "a press while playing lands on the hit you meant. Option-click to skip that.");
 
-    snapToHits.setToggleState (settingsFile->getBoolValue ("snapToHits", true), juce::dontSendNotification);
-    loopIndicator.setSnapToHits (snapToHits.getToggleState());
-    snapToHits.setTooltip ("Loop points snap to hits (drum hits, picked notes) in what's recorded: "
-                           "when you drag the handles, and when you press LOOP IN / OUT while playing");
-    snapToHits.onClick = [this]
-    {
-        loopIndicator.setSnapToHits (snapToHits.getToggleState());
-        settingsFile->setValue ("snapToHits", snapToHits.getToggleState());
-    };
-    snapToHits.setWantsKeyboardFocus (false);
-    addAndMakeVisible (snapToHits);
+    loopIndicator.onSnapChange = [this] (SnapMode m) { setSnap (m); };
+    setSnap ((SnapMode) juce::jlimit (1, 3, settingsFile->getIntValue ("loopSnap", (int) SnapMode::hits)));
+
 
     // click
     tempo.onChange = [this] (double bpm) { engine.metronome.bpm = bpm; };
@@ -2246,10 +2397,20 @@ void MainComponent::setTempo (double bpm)
 // A LOOP IN / OUT press lands where the tape is, but you hear a hit a little after the tape
 // passes it and press a little after that: while playing, take the hit you most likely meant
 // (the nearest within 200 ms before to 60 ms after the press, counting from 15 ms back).
+void MainComponent::setSnap (SnapMode m)
+{
+    snap = m;
+    loopIndicator.setSnapMode (m);
+    timeline.setSnapMode (m);
+    settingsFile->setValue ("loopSnap", (int) m);
+}
+
 void MainComponent::setLoopPointHere (bool isIn, bool freely)
 {
     auto point = (int64_t) std::llround (engine.getPositionSamples());
-    if (snapToHits.getToggleState() && ! freely && engine.getMode() == TapeEngine::Mode::playing)
+    if (snapMode() == SnapMode::bars && ! freely)
+        point = (int64_t) std::llround (engine.nearestBarLine ((double) point));
+    else if (snapMode() == SnapMode::hits && ! freely && engine.getMode() == TapeEngine::Mode::playing)
         if (auto overview = analyser.get())
         {
             const double rate = TapeEngine::tapeRate, here = (double) point;
@@ -2439,6 +2600,17 @@ void MainComponent::deleteTape (const juce::File& folder)
         }));
 }
 
+//==============================================================================
+juce::String tapeLengthText (const TapeEngine& engine, int64_t samples)
+{
+    const auto seconds = juce::String ((double) samples / TapeEngine::tapeRate, 2) + " s";
+    const double barLen = engine.barLengthSamples(), bars = (double) samples / barLen;
+    const auto whole = std::llround (bars);
+    if (whole >= 1 && std::abs (bars - (double) whole) * barLen < 0.002 * TapeEngine::tapeRate)
+        return juce::String (whole) + (whole == 1 ? " BAR  " : " BARS  ") + seconds;
+    return seconds;
+}
+
 void MainComponent::applyLook()
 {
     Porta::setLook (lookBox.getSelectedId() == 1 + (int) Porta::Look::walnut ? Porta::Look::walnut : Porta::Look::slate);
@@ -2451,7 +2623,6 @@ void MainComponent::applyLook()
     counter.setColour (juce::Label::outlineColourId, p.bodyDark);
     for (auto* l : { &status, &latencyLabel, &calibrationState })
         l->setColour (juce::Label::textColourId, p.text.withAlpha (0.7f));
-    snapToHits.setColour (juce::ToggleButton::textColourId, p.textDim);
     clickLevel.setColour (juce::Slider::rotarySliderFillColourId, p.knobClick);
     keepKnob.setColour (juce::Slider::rotarySliderFillColourId, p.accent);
     master.restyle();
@@ -2591,7 +2762,7 @@ void MainComponent::resized()
     }
     {
         auto p = loopPanel.reduced (10, 6);
-        snapToHits.setBounds (p.removeFromTop (16).withTrimmedRight (56 + 3).removeFromRight (120).expanded (0, 2).translated (0, -1));
+        p.removeFromTop (16);
         auto row = p.removeFromTop (40);
         auto keepArea = row.removeFromRight (56);
         keepKnob.setBounds (keepArea.withTrimmedBottom (10).withSizeKeepingCentre (44, 44).translated (0, -2));
