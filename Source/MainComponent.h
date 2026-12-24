@@ -4,7 +4,20 @@
 #include "TapeEngine.h"
 #include "TapeRack.h"
 #include "TapeOverview.h"
+#include "TapeEditing.h"
 #include <cmath>
+
+// Seven-segment LED digits, like a tape counter's. Draws digits, '-', ':' and '.', centred in
+// `area` at the given digit height, with the unlit segments faintly visible behind.
+void drawSegmentText (juce::Graphics&, const juce::String& text, juce::Rectangle<float> area, float digitHeight,
+                      juce::Colour lit, juce::Colour unlit);
+
+// The tape counter: a label drawn as seven-segment digits on the display.
+class SegmentCounter : public juce::Label
+{
+public:
+    void paint (juce::Graphics&) override;
+};
 
 class LevelMeter : public juce::Component
 {
@@ -308,6 +321,9 @@ private:
     bool scannedOnce = false;
 };
 
+class TapeEditorWindow;
+
+
 class MainComponent : public juce::Component,
                       private juce::Timer,
                       private juce::ChangeListener
@@ -320,7 +336,7 @@ public:
     void resized() override;
     void parentHierarchyChanged() override;
     bool keyPressed (const juce::KeyPress&) override;
-    void refreshDisplays() { analyser.analyseNow(); timerCallback(); }   // for snapshots, where the timer never runs
+    void refreshDisplays() { engine.refreshTakes(); analyser.analyseNow(); timerCallback(); }   // for snapshots, where the timer never runs
 
 private:
     void timerCallback() override;
@@ -328,7 +344,9 @@ private:
     void updateInputNames();
     void loadInputOverrides();   // for the current interface
     void saveInputOverrides();
-    void showAudioSettings();
+    void showSettings();       // panel look, monitoring, the interface and its per-input corrections
+    void showShortcuts();      // every keyboard shortcut, from the key at the foot of the rack
+    void chooseStemFolder (bool atPitch, TapeEngine::StemTap);
     void showCalibration();
     juce::String latencyKeyPrefix() const;   // "latency <device> @ "
     juce::String latencyKey() const;         // ... plus rate and buffer size
@@ -366,29 +384,29 @@ private:
     TapeAnalyser analyser { engine };
     LoopIndicator loopIndicator { engine, analyser };
     TapeTimeline timeline { engine };
+    TapeEditing editing { engine };                  // lives here so memory survives closing the editor
+    std::unique_ptr<TapeEditorWindow> editorWindow;
+    void showTapeEditor();
     juce::Rectangle<int> transportPanel, loopPanel, topBand, bottomBand;
 
-    juce::Label counter, status, pitchLabel { {}, "PITCH" }, tapeLabel { {}, "TAPE" }, latencyLabel, calibrationState;
-    juce::TextButton calibrateButton { "Calibrate..." };
+    SegmentCounter counter;
+    juce::Label status, pitchLabel { {}, "PITCH" }, tapeLabel { {}, "TAPE" }, latencyLabel, calibrationState;
+    juce::TextButton calibrateButton { "Calibrate..." };   // top bar: shown only while this interface isn't calibrated
+    juce::Label calibrateNote;
+    // latencyLabel, latencyTrim and calibrationState live in the Settings dialog while it's open
     juce::Slider pitch { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     PitchMarkers pitchMarkers { pitch };
     juce::Slider latencyTrim { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
 
     juce::TextButton rew { "<< REW" }, ff { "FF >>" }, stopButton { "STOP" }, playButton { "PLAY" },
                      recButton { "REC" }, rtz { "RTZ" }, zero { "ZERO" },
-                     settings { "Audio Settings" }, exportButton { "Export Stems" },
+                     settings { "Settings..." }, exportButton { "Export Stems..." }, keysButton,
                      loopInButton { "LOOP IN" }, loopOutButton { "LOOP OUT" }, loopButton { "LOOP" }, sosButton { "S-O-S" };
     bool flipPending = false;   // REVERSE pressed while the tape was moving: flip once it stops
     void requestFlip();
     juce::Slider keepKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Label keepLabel { {}, "KEEP" };
-    juce::ToggleButton exportVarispeed { "Export at current pitch" };
-    juce::Label exportTapLabel { {}, "Stems" };
-    juce::ComboBox exportTap;   // raw / pre-fader / post-fader (TapeEngine::StemTap + 1)
-    juce::Label lookLabel { {}, "Panel" };
-    juce::ComboBox lookBox;     // Porta::Look + 1, saved as "look"
     void applyLook();
-    juce::ToggleButton monitorInputs { "Monitor inputs through PorterStudio" };
     SnapMode snap = SnapMode::hits;   // shown and changed in the LOOP window; saved as "loopSnap"
     SnapMode snapMode() const   { return snap; }
     void setSnap (SnapMode);

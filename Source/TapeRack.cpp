@@ -145,6 +145,9 @@ void TapeRack::listBoxItemClicked (int row, const juce::MouseEvent& e)
                           .setEnabled (folder == loaded)
                           .setTicked (folder == loaded && loadedFlipped)
                           .setAction ([this] { if (onFlip) onFlip(); }));
+        menu.addItem (juce::PopupMenu::Item ("Edit Tape... (E)")
+                          .setEnabled (folder == loaded)
+                          .setAction ([this] { if (onEdit) onEdit(); }));
         menu.addSeparator();
         menu.addItem ("Rename...",  [this, folder] { if (onRename) onRename (folder); });
         menu.addItem ("Duplicate",  [this, folder] { if (onDuplicate) onDuplicate (folder); });
@@ -174,6 +177,6 @@ juce::String TapeRack::getTooltipForRow (int row)
         return {};
     return tapes.getReference (row).folder == loaded
         ? juce::String (loadedFlipped ? "In the machine, flipped over: every track plays backwards. " : "In the machine. ")
-              + "Double-click to rename. Right-click or Cmd-click to flip it over (V) and more."
+              + "Double-click to rename. Right-click or Cmd-click to flip it over (V), edit it (E) and more."
         : "Click to load this tape. Double-click to rename; right-click for more.";
 }

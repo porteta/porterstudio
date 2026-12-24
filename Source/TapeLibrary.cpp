@@ -91,6 +91,20 @@ juce::Result TapeLibrary::setNewTapeDefault (const juce::File& tapeFolder, TapeE
         if (settings.hasProperty (key))
             preset->setProperty (key, settings[key]);
 
+    // takes belong to the recording, not the setup
+    if (auto* trackList = preset->getProperty ("tracks").getArray())
+    {
+        juce::Array<juce::var> stripped;
+        for (const auto& to : *trackList)
+        {
+            auto copy = to.clone();
+            if (auto* obj = copy.getDynamicObject())
+                obj->removeProperty ("takes");
+            stripped.add (copy);
+        }
+        preset->setProperty ("tracks", stripped);
+    }
+
     if (! newTapeDefaultFile().replaceWithText (toJson (juce::var (preset))))
         return juce::Result::fail ("Couldn't write " + newTapeDefaultFile().getFullPathName());
     return juce::Result::ok();
@@ -183,6 +197,13 @@ juce::var TapeLibrary::buildSettings (TapeEngine& e, const UiState& ui) const
         to->setProperty ("tonePivot", tr.tonePivot.load());
         to->setProperty ("loCut", tr.loCut.load());
         to->setProperty ("comp", tr.comp.load());
+        if (e.takesKnown[(size_t) t])
+        {
+            juce::Array<juce::var> takeList;   // [start, end) pairs in tape samples
+            for (const auto& take : e.takes[(size_t) t])
+                takeList.add (juce::Array<juce::var> { (juce::int64) take.start, (juce::int64) take.end });
+            to->setProperty ("takes", takeList);
+        }
         trackList.add (juce::var (to));
     }
     obj->setProperty ("tracks", trackList);
@@ -296,6 +317,15 @@ juce::Result TapeLibrary::load (TapeEngine& e, const juce::File& folder, UiState
             tr.tonePivot = juce::jlimit (0, 2, (int) getOr (to, "tonePivot", 1));
             tr.loCut = (bool) getOr (to, "loCut", false);
             tr.comp = (float) juce::jlimit (0.0, 1.0, (double) getOr (to, "comp", 0.0));
+            if (auto* takeList = to["takes"].getArray())
+            {
+                auto& list = e.takes[(size_t) t];
+                for (const auto& pair : *takeList)   // as saved: takes that touch stay separate
+                    if (pair.isArray() && pair.size() == 2 && (juce::int64) pair[1] > (juce::int64) pair[0])
+                        list.push_back ({ (int64_t) (juce::int64) pair[0], (int64_t) (juce::int64) pair[1] });
+                std::sort (list.begin(), list.end(), [] (const auto& a, const auto& b) { return a.start < b.start; });
+                e.takesKnown[(size_t) t] = true;
+            }
         }
     }
 
@@ -327,6 +357,10 @@ juce::Result TapeLibrary::load (TapeEngine& e, const juce::File& folder, UiState
 
         e.setTrackExtent (t, total > 0 ? total - 1 : 0);
     }
+
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+        if (e.track (t).extent.load() <= 0)
+            e.takes[(size_t) t].clear();   // takes listed for a track whose audio is missing
 
     e.setVarispeed ((double) getOr (json, "varispeed", 0.0));
     e.setLoopEnabled ((bool) getOr (json, "loopEnabled", false));

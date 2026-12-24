@@ -192,6 +192,10 @@ bool TapeEngine::eraseTrack (int index)
 
     tr.extent = 0;
     ++tr.audioGeneration;
+    takes[(size_t) index].clear();
+    takesKnown[(size_t) index] = true;
+    tr.recFrom = -1;
+    tr.recTo = -1;
 
     int64_t hw = 0;
     for (auto& t : tracks)
@@ -220,6 +224,13 @@ bool TapeEngine::flipTape()
             std::reverse (ch, ch + span);
         tr.extent = span - 1;
         ++tr.audioGeneration;
+
+        // sample i goes to span - 1 - i, so [start, end) goes to [span - end, span - start)
+        TakeList mirrored;
+        for (auto it = takes[(size_t) t].rbegin(); it != takes[(size_t) t].rend(); ++it)
+            if (std::min (it->end, span) > it->start)
+                mirrored.push_back ({ span - std::min (it->end, span), span - it->start });
+        takes[(size_t) t] = std::move (mirrored);
     }
     if (span > 1)
         highWater = span - 1;
@@ -270,6 +281,10 @@ void TapeEngine::clearAllAudio()
             std::fill (ch, ch + n, 0.0f);
         tr.extent = 0;
         ++tr.audioGeneration;
+        takes[(size_t) t].clear();
+        takesKnown[(size_t) t] = false;
+        tr.recFrom = -1;
+        tr.recTo = -1;
     }
     highWater = 0;
 }
@@ -441,6 +456,7 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
     {
         float lvl, gL, gR, peak[2], sumSq[2];
         bool armed, muted, soloed, stereo, wrote;
+        int64_t wroteFrom, wroteTo;   // tape samples written this block
         const float* src[2];
         float sign[2];       // input polarity
         int latency;         // round trip plus the input's extra delay, in device samples
@@ -641,6 +657,8 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
                         }
                         s.extent = std::max (s.extent, k1);
                         hw = std::max (hw, k1);
+                        s.wroteFrom = s.wrote ? std::min (s.wroteFrom, k0) : k0;
+                        s.wroteTo = s.wrote ? std::max (s.wroteTo, k1) : k1;
                         s.wrote = true;
                     }
                 }
@@ -727,6 +745,9 @@ void TapeEngine::audioDeviceIOCallbackWithContext (const float* const* in, int n
         {
             tr.extent = s.extent;
             ++tr.audioGeneration;
+            const auto from = tr.recFrom.load(), to = tr.recTo.load();
+            tr.recFrom = from < 0 ? s.wroteFrom : std::min (from, s.wroteFrom);
+            tr.recTo = std::max (to, s.wroteTo);
         }
         updatePeak (tr.peak[0], s.peak[0]);
         updatePeak (tr.peak[1], s.peak[1]);
@@ -836,4 +857,132 @@ double TapeEngine::nearestBarLine (double tapeSample) const
     while (bar < 0.0)
         bar += len;
     return std::min (bar, (double) (tapeLength - 4));
+}
+
+//==============================================================================
+// Takes
+
+void TapeEngine::addTake (TakeList& list, Take take)
+{
+    if (take.end <= take.start)
+        return;
+    TakeList out;
+    for (const auto& t : list)
+    {
+        if (t.end < take.start || t.start > take.end)
+            out.push_back (t);   // apart (touching counts as joined)
+        else
+            take = { std::min (t.start, take.start), std::max (t.end, take.end) };
+    }
+    out.push_back (take);
+    std::sort (out.begin(), out.end(), [] (const Take& a, const Take& b) { return a.start < b.start; });
+    list = std::move (out);
+}
+
+void TapeEngine::removeRange (TakeList& list, int64_t from, int64_t to)
+{
+    if (to <= from)
+        return;
+    TakeList out;
+    for (const auto& t : list)
+    {
+        if (t.end <= from || t.start >= to)
+        {
+            out.push_back (t);
+            continue;
+        }
+        if (t.start < from) out.push_back ({ t.start, from });
+        if (t.end > to)     out.push_back ({ to, t.end });
+    }
+    list = std::move (out);
+}
+
+TapeEngine::TakeList TapeEngine::findTakes (int t) const
+{
+    // Peaks over 10 ms blocks. Sound is anything well above the track's own noise floor (hiss and
+    // hum from the interface sit around -70 dBFS on many), and a take is sound with no more than
+    // `gap` of quiet inside it. Blips shorter than `minLength` on their own aren't takes.
+    constexpr int blockLen = 480;
+    const auto gapBlocks = (int64_t) (0.5 * tapeRate / blockLen), padBlocks = (int64_t) 5, minBlocks = (int64_t) 5;
+    const auto used = std::min (tapeLength - 4, tracks[(size_t) t].extent.load() + 1);
+    const int numCh = tracks[(size_t) t].stereo.load() ? 2 : 1;
+    const auto numBlocks = (used + blockLen - 1) / blockLen;
+    if (numBlocks <= 0)
+        return {};
+
+    std::vector<float> peaks ((size_t) numBlocks, 0.0f);
+    for (int64_t b = 0; b < numBlocks; ++b)
+        for (int c = 0; c < numCh; ++c)
+        {
+            const float* d = tape[(size_t) t][(size_t) c];
+            for (auto i = b * blockLen; i < std::min (used, (b + 1) * blockLen); ++i)
+                peaks[(size_t) b] = std::max (peaks[(size_t) b], std::abs (d[i]));
+        }
+
+    // the noise floor: a quiet-ish block among those with anything on them
+    std::vector<float> nonZero;
+    for (auto p : peaks)
+        if (p > 1.0e-7f)
+            nonZero.push_back (p);
+    if (nonZero.empty())
+        return {};
+    const auto nth = nonZero.begin() + (std::ptrdiff_t) (nonZero.size() / 5);
+    std::nth_element (nonZero.begin(), nth, nonZero.end());
+    const float threshold = juce::jlimit (0.0005f, 0.01f, *nth * 4.0f);   // 12 dB over it, -66 to -40 dBFS
+
+    TakeList found;
+    int64_t start = -1, lastLoud = -1;
+    auto close = [&]
+    {
+        if (lastLoud - start + 1 >= minBlocks)
+            found.push_back ({ std::max<int64_t> (0, (start - padBlocks) * blockLen),
+                               std::min (used, (lastLoud + 1 + padBlocks) * blockLen) });
+    };
+    for (int64_t b = 0; b < numBlocks; ++b)
+    {
+        if (peaks[(size_t) b] <= threshold)
+            continue;
+        if (start >= 0 && b - lastLoud > gapBlocks)
+        {
+            close();
+            start = -1;
+        }
+        if (start < 0)
+            start = b;
+        lastLoud = b;
+    }
+    if (start >= 0)
+        close();
+
+    // padding can make neighbours touch: tidy them into one list
+    TakeList tidy;
+    for (const auto& take : found)
+        addTake (tidy, take);
+    return tidy;
+}
+
+void TapeEngine::refreshTakes()
+{
+    const bool recording = recordEngaged.load();
+    for (int t = 0; t < numTracks; ++t)
+    {
+        auto& tr = tracks[(size_t) t];
+        if (! (recording && tr.armed.load()) && tr.recFrom.load() >= 0)
+        {
+            const auto from = tr.recFrom.exchange (-1), to = tr.recTo.exchange (-1);
+            if (from >= 0 && to >= from)
+                addTake (takes[(size_t) t], { from, to + 1 });
+        }
+        if (! takesKnown[(size_t) t] && ! (recording && tr.armed.load()))
+        {
+            if (tr.extent.load() > 0)
+            {
+                auto found = findTakes (t);
+                for (const auto& take : takes[(size_t) t])   // anything recorded since loading stays
+                    addTake (found, take);
+                takes[(size_t) t] = std::move (found);
+            }
+            takesKnown[(size_t) t] = true;
+        }
+    }
 }

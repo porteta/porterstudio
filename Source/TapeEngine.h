@@ -69,6 +69,8 @@ public:
         std::atomic<int> sumCount { 0 };                    // the UI reads and resets both
         std::atomic<int64_t> extent { 0 };                  // last tape sample written, 0 = empty
         std::atomic<uint32_t> audioGeneration { 0 };        // bumps whenever the track's audio changes
+        // the stretch recorded since collectRecordedTakes() last took it: first and last sample, -1 = none
+        std::atomic<int64_t> recFrom { -1 }, recTo { -1 };
 
         // audio thread only
         float recGain = 0.0f, prevIn[2] { 0.0f, 0.0f };
@@ -159,6 +161,26 @@ public:
     // mirrors the recorded part of the tape, so the tracks stay in step, and the playhead, loop
     // points, counter zero and click grid are mirrored with it. Only while stopped.
     bool flipTape();
+
+    // ---- Takes (message thread) ----
+    // Each track's recorded material as separate takes, like blocks on the OP-1's tape: every
+    // recording pass makes one (joined with any take it overlaps or touches). A track whose takes
+    // aren't known (a tape from before takes, or a WAV dropped into the folder) gets them found
+    // from its silences. They're saved with the tape and mirrored by flipTape.
+    struct Take
+    {
+        int64_t start = 0, end = 0;   // [start, end) in tape samples
+        int64_t length() const        { return end - start; }
+        bool operator== (const Take&) const = default;
+    };
+    using TakeList = std::vector<Take>;   // sorted, never overlapping
+    std::array<TakeList, numTracks> takes;
+    std::array<bool, numTracks> takesKnown {};
+    void refreshTakes();   // from the UI timer: turns finished recording into takes, finds unknown ones
+    static void addTake (TakeList&, Take);              // joins anything it overlaps or touches
+    static void removeRange (TakeList&, int64_t from, int64_t to);   // trims / splits takes
+    TakeList findTakes (int t) const;                   // from the track's silences
+    int64_t getHighWater() const                        { return highWater.load(); }
     bool isFlipped() const                  { return flipped.load(); }
     double getClickOrigin() const           { return clickOrigin.load(); }
     void setFlipStateDirect (bool isFlipped, double origin) { flipped = isFlipped; clickOrigin = origin; }   // swap only

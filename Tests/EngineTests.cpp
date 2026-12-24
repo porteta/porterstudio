@@ -3,6 +3,7 @@
 #include "../Source/TapeEngine.h"
 #include "../Source/TapeLibrary.h"
 #include "../Source/TapeOverview.h"
+#include "../Source/TapeEditing.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1412,6 +1413,161 @@ int main()
         ok &= check ("bars: nearest bar line", e.nearestBarLine (100000.0), 96000.0, 1e-6);
         e.metronome.groove = Metronome::click34;
         ok &= check ("bars: 3/4 bar", e.barLengthSamples(), 72000.0, 1e-6);
+    }
+
+    {
+        // Takes: one per recording pass, found from silences on tapes without them, mirrored by a flip
+        TapeEngine e;
+        e.refreshTakes();   // a blank tape: no takes to find
+        e.track (0).armed = true;
+        e.play();               run (e, 1.0, 0, phase);
+        e.toggleRecord();       run (e, 1.0, 500.0, phase);
+        e.toggleRecord();       run (e, 1.0, 0, phase);
+        e.refreshTakes();
+        e.toggleRecord();       run (e, 0.5, 500.0, phase);
+        e.toggleRecord();       run (e, 0.3, 0, phase);
+        e.stop();               run (e, 1.0, 0, phase);
+        e.refreshTakes();
+        ok &= check ("takes: one per pass", (double) e.takes[0].size(), 2.0, 0);
+        if (e.takes[0].size() == 2)
+        {
+            ok &= check ("takes: first lasts the pass (s)", (double) e.takes[0][0].length() / fs, 1.0, 0.03);
+            ok &= check ("takes: second lasts the pass (s)", (double) e.takes[0][1].length() / fs, 0.5, 0.03);
+        }
+        ok &= check ("takes: other tracks have none", (double) e.takes[1].size(), 0.0, 0);
+
+        const auto before = e.takes[0];
+        const auto span = e.getHighWater() + 1;
+        e.flipTape();
+        ok &= check ("takes: flip mirrors them", e.takes[0].size() == 2 && e.takes[0][0].start == span - before[1].end
+                                                 && e.takes[0][1].end == span - before[0].start ? 1 : 0, 1, 0);
+        e.flipTape();
+        ok &= check ("takes: flipping twice gives them back", e.takes[0] == before ? 1 : 0, 1, 0);
+
+        // found from silence: two tones 1 s apart, then a pair 0.2 s apart (one take)
+        TapeEngine f;
+        float* d = f.trackData (2, 0);
+        auto tone = [&] (double from, double to) { for (auto i = (int64_t) (from * fs); i < (int64_t) (to * fs); ++i) d[i] = 0.3f * (float) std::sin (0.05 * (double) i); };
+        tone (1.0, 2.0); tone (3.0, 4.0); tone (6.0, 7.0); tone (7.2, 8.0);
+        f.setTrackExtent (2, (int64_t) (8.5 * fs));
+        f.refreshTakes();
+        ok &= check ("takes found: three", (double) f.takes[2].size(), 3.0, 0);
+        if (f.takes[2].size() == 3)
+            ok &= check ("takes found: first starts just before the sound (s)", (double) f.takes[2][0].start / fs, 0.95, 0.011);
+        ok &= check ("takes found: empty tracks known too", f.takesKnown[0] ? 1 : 0, 1, 0);
+
+        // saved with the tape
+        juce::TemporaryFile root;
+        root.getFile().createDirectory();
+        TapeLibrary lib (root.getFile());
+        TapeLibrary::UiState ui;
+        const auto folder = lib.createTape ("Takes");
+        TapeEngine g;
+        lib.load (g, folder, ui);
+        std::copy (d, d + (int64_t) (9 * fs), g.trackData (2, 0));
+        g.setTrackExtent (2, (int64_t) (8.5 * fs));
+        ++g.track (2).audioGeneration;
+        g.takes[2] = { { 48000, 96000 }, { 96000, 150000 } };   // touching, still separate
+        g.takesKnown[2] = true;
+        lib.save (g, ui);
+        TapeEngine g2;
+        TapeLibrary lib2 (root.getFile());
+        lib2.load (g2, folder, ui);
+        ok &= check ("takes: saved and loaded", g2.takes[2] == g.takes[2] && g2.takesKnown[2] ? 1 : 0, 1, 0);
+        root.getFile().deleteRecursively();
+    }
+
+    {
+        // Editing: lift, drop, split, join, slide and undo
+        constexpr int h = TapeEditing::fade;
+        auto value = [] (int64_t i) { return (float) ((i % 9973) + 1) / 10000.0f; };
+        auto worst = [] (const float* d, int64_t from, int64_t to, auto&& want)
+        {
+            double w = 0.0;
+            for (int64_t i = from; i < to; ++i)
+                w = std::max (w, (double) std::abs (d[i] - want (i)));
+            return w;
+        };
+        auto zero = [] (int64_t) { return 0.0f; };
+
+        TapeEngine e;
+        TapeEditing ed (e);
+        const int64_t a0 = 48000, a1 = 96000, b0 = 144000, b1 = 192000;   // takes at 1-2 s and 3-4 s
+        float* d = e.trackData (0, 0);
+        for (int64_t i = a0; i < a1; ++i) d[i] = value (i);
+        for (int64_t i = b0; i < b1; ++i) d[i] = value (i);
+        e.setTrackExtent (0, b1 + 1000);
+        e.takes[0] = { { a0, a1 }, { b0, b1 } };
+        e.takesKnown[0] = true;
+        std::vector<float> original (d, d + 300000);
+        auto asBefore = [&] (int64_t i) { return original[(size_t) i]; };
+
+        ok &= check ("edit: take under the head", (double) ed.takeAt (0, 60000), 0.0, 0);
+        ok &= check ("edit: no take in a gap", (double) ed.takeAt (0, 120000), -1.0, 0);
+
+        ok &= check ("edit: delete a take", ed.remove (ed.takeRangeAt (0, 60000), 0) ? 1 : 0, 1, 0);
+        ok &= check ("delete: blank where it was", worst (d, a0 + h, a1 - h, zero), 0.0, 0.0);
+        ok &= check ("delete: the rest stays put", worst (d, b0 - h, b1, asBefore), 0.0, 0.0);
+        ok &= check ("delete: one take left", (double) e.takes[0].size(), 1.0, 0);
+        ok &= check ("undo delete", ed.undo() ? 1 : 0, 1, 0);
+        ok &= check ("undo: tape exactly as it was", worst (d, 0, 300000, asBefore), 0.0, 0.0);
+        ok &= check ("undo: takes as they were", e.takes[0].size() == 2 && e.takes[0][0] == TapeEngine::Take { a0, a1 } ? 1 : 0, 1, 0);
+
+        // copy: the original stays, an exact copy lands on blank tape
+        ok &= check ("edit: copy a take", ed.slide (0, 0, 240000, true) ? 1 : 0, 1, 0);
+        ok &= check ("copy: exact", worst (d, 240000, 240000 + (a1 - a0), [&] (int64_t i) { return value (i - 240000 + a0); }), 0.0, 0.0);
+        ok &= check ("copy: original untouched", worst (d, 0, 230000, asBefore), 0.0, 0.0);
+        ok &= check ("copy: three takes", (double) e.takes[0].size(), 3.0, 0);
+        ed.undo();
+        ok &= check ("undo copy", worst (d, 0, 300000, asBefore) == 0.0 && e.takes[0].size() == 2 ? 1 : 0, 1, 0);
+
+        ok &= check ("edit: split", ed.split (0, 72000) ? 1 : 0, 1, 0);
+        ok &= check ("split: three takes", (double) e.takes[0].size(), 3.0, 0);
+        ok &= check ("split: audio untouched", worst (d, 0, 300000, asBefore), 0.0, 0.0);
+        ok &= check ("edit: join", ed.join (0, 60000) ? 1 : 0, 1, 0);
+        ok &= check ("join: two takes", (double) e.takes[0].size(), 2.0, 0);
+        ok &= check ("join: back as one", e.takes[0][0] == TapeEngine::Take { a0, a1 } ? 1 : 0, 1, 0);
+        ed.join (0, 60000);
+        ok &= check ("join: across the gap", e.takes[0].size() == 1 && e.takes[0][0] == TapeEngine::Take { a0, b1 } ? 1 : 0, 1, 0);
+        ed.undo(); ed.undo(); ed.undo();
+        ok &= check ("undo split/join", e.takes[0].size() == 2 ? 1 : 0, 1, 0);
+
+        // slide the second take into blank tape: an exact move
+        ok &= check ("edit: slide", ed.slide (0, 1, 220000) ? 1 : 0, 1, 0);
+        ok &= check ("slide: audio moved exactly", worst (d, 220000, 220000 + (b1 - b0), [&] (int64_t i) { return value (i - 220000 + b0); }), 0.0, 0.0);
+        ok &= check ("slide: blank where it was", worst (d, b0, 220000, zero), 0.0, 0.0);
+        ed.undo();
+        ok &= check ("undo slide", worst (d, 0, 300000, asBefore), 0.0, 0.0);
+
+        // slide it over the middle of the first: replaces that part, splitting the first take
+        const int64_t over = 60000;   // the second take (48000 long) lands on 60000-108000
+        ok &= check ("edit: slide over another take", ed.slide (0, 1, over) ? 1 : 0, 1, 0);
+        ok &= check ("slide over: the moved take, inside the joins", worst (d, over + h, over + (b1 - b0) - h, [&] (int64_t i) { return value (i - over + b0); }), 0.0, 0.0);
+        ok &= check ("slide over: the first take before it untouched", worst (d, a0, over - h, asBefore), 0.0, 0.0);
+        ok &= check ("slide over: takes", e.takes[0].size() == 2 && e.takes[0][0] == TapeEngine::Take { a0, over }
+                                           && e.takes[0][1] == TapeEngine::Take { over, over + (b1 - b0) } ? 1 : 0, 1, 0);
+        double joinErr = 0.0;   // the join into it is a crossfade, never louder than both sides
+        for (int64_t i = over - h; i < over + h; ++i)
+        {
+            const float take = i >= over ? value (i - over + b0) : 0.0f;
+            const float lo = std::min (value (i), take), hi = std::max (value (i), take);
+            joinErr = std::max (joinErr, (double) std::max (0.0f, std::max (lo - d[i], d[i] - hi)));
+        }
+        ok &= check ("slide over: join is a crossfade", joinErr, 0.0, 1e-6);
+        ed.undo();
+        ok &= check ("undo slide", worst (d, 0, 300000, asBefore), 0.0, 0.0);
+
+        // all tracks: a stretch deleted from every track
+        for (int64_t i = a0; i < a1; ++i) e.trackData (2, 0)[i] = value (i) * 0.5f;
+        e.setTrackExtent (2, a1);
+        ++e.track (2).audioGeneration;
+        ok &= check ("edit: delete a stretch, all tracks", ed.remove ({ 60000, 84000 }, TapeEditing::allTracks) ? 1 : 0, 1, 0);
+        ok &= check ("delete all: track 1 blank there", worst (d, 60000 + h, 84000 - h, zero), 0.0, 0.0);
+        ok &= check ("delete all: track 3 blank there", worst (e.trackData (2, 0), 60000 + h, 84000 - h, zero), 0.0, 0.0);
+        ok &= check ("delete all: takes trimmed", e.takes[0].size() == 3 ? 1 : 0, 1, 0);
+
+        e.eraseTrack (2);
+        ok &= check ("edit: no undo after an erase", ed.canUndo() ? 1 : 0, 0, 0);
     }
 
     std::printf (ok ? "\nAll engine checks passed.\n" : "\nSOME CHECKS FAILED.\n");
