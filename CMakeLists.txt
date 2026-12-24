@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PorterStudio VERSION 0.4.0)
+project(PorterStudio VERSION 0.5.0)
 
 # Local fixes to JUCE, applied to the submodule if they aren't already:
 # - CoreAudio could act on a device after it was gone when an output (e.g. Bluetooth

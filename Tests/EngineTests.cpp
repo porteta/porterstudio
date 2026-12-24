@@ -1557,6 +1557,47 @@ int main()
         ed.undo();
         ok &= check ("undo slide", worst (d, 0, 300000, asBefore), 0.0, 0.0);
 
+        // a group: split the first take in two (touching pieces), add one on track 2, move all three
+        {
+            using P = TapeEditing::Piece;
+            float* d2 = e.trackData (1, 0);
+            for (int64_t i = b0; i < b1; ++i) d2[i] = value (i) * 0.25f;
+            e.setTrackExtent (1, b1 + 1000);
+            e.takes[1] = { { b0, b1 } };
+            e.takesKnown[1] = true;
+            ++e.track (1).audioGeneration;
+            std::vector<float> original2 (d2, d2 + 300000);
+
+            ed.split (0, 72000);
+            const std::vector<P> group { { 0, a0, 72000 }, { 0, 72000, a1 }, { 1, b0, b1 } };
+            const int64_t dl = 300000 - a0;   // pieces from 1 s land at 6.25 s, all blank tape
+            ok &= check ("edit: move a group", ed.move (group, dl) ? 1 : 0, 1, 0);
+            ok &= check ("move group: touching pieces stay exact", worst (d, a0 + dl, a1 + dl, [&] (int64_t i) { return value (i - dl); }), 0.0, 0.0);
+            ok &= check ("move group: other track moved exactly", worst (d2, b0 + dl, b1 + dl, [&] (int64_t i) { return value (i - dl) * 0.25f; }), 0.0, 0.0);
+            ok &= check ("move group: blank where they were", worst (d, a0, a1, zero) + worst (d2, b0, b1, zero), 0.0, 0.0);
+            ok &= check ("move group: unselected piece stays", worst (d, b0, b1, asBefore), 0.0, 0.0);
+            ok &= check ("move group: pieces", e.takes[0].size() == 3 && e.takes[0][1] == TapeEngine::Take { a0 + dl, 72000 + dl }
+                                                && e.takes[0][2] == TapeEngine::Take { 72000 + dl, a1 + dl }
+                                                && e.takes[1].size() == 1 && e.takes[1][0] == TapeEngine::Take { b0 + dl, b1 + dl } ? 1 : 0, 1, 0);
+            ok &= check ("undo: one step", ed.undo() ? 1 : 0, 1, 0);
+            ok &= check ("undo move group", worst (d, 0, 300000, asBefore) + worst (d2, 0, 300000, [&] (int64_t i) { return original2[(size_t) i]; }), 0.0, 0.0);
+
+            ok &= check ("edit: copy a group", ed.move (group, dl, true) ? 1 : 0, 1, 0);
+            ok &= check ("copy group: originals stay", worst (d, 0, 300000, asBefore), 0.0, 0.0);
+            ok &= check ("copy group: copies exact", worst (d, a0 + dl, a1 + dl, [&] (int64_t i) { return value (i - dl); }), 0.0, 0.0);
+            ok &= check ("copy group: pieces", e.takes[0].size() == 5 && e.takes[1].size() == 2 ? 1 : 0, 1, 0);
+            ed.undo();
+
+            ok &= check ("edit: delete a group", ed.remove (group) ? 1 : 0, 1, 0);
+            ok &= check ("delete group: no blip between touching pieces", worst (d, a0 + h, a1 - h, zero), 0.0, 0.0);
+            ok &= check ("delete group: other track blank", worst (d2, b0 + h, b1 - h, zero), 0.0, 0.0);
+            ok &= check ("delete group: pieces", e.takes[0].size() == 1 && e.takes[1].empty() ? 1 : 0, 1, 0);
+            ed.undo();
+            ok &= check ("undo delete group", worst (d, 0, 300000, asBefore), 0.0, 0.0);
+            ed.undo();   // the split
+            e.eraseTrack (1);
+        }
+
         // all tracks: a stretch deleted from every track
         for (int64_t i = a0; i < a1; ++i) e.trackData (2, 0)[i] = value (i) * 0.5f;
         e.setTrackExtent (2, a1);

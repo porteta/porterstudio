@@ -24,9 +24,9 @@ void LevelMeter::setColours (juce::Colour lit, juce::Colour dim)
 
 void LevelMeter::paint (juce::Graphics& g)
 {
-    // Red fluorescent bar-graph, like the 424's display.
+    // A fluorescent bar-graph, always on a dark window (even when the counter is a lit LCD)
     auto r = getLocalBounds().toFloat();
-    g.setColour (Porta::ui.displayBg);
+    g.setColour (Porta::ui.displayBg.getPerceivedBrightness() > 0.5f ? juce::Colour (0xff0d0e0f) : Porta::ui.displayBg);
     g.fillRoundedRectangle (r, 2.0f);
 
     auto inner = r.reduced (2.0f);
@@ -370,7 +370,7 @@ void PitchMarkers::mouseDown (const juce::MouseEvent& e)
 MasterStrip::MasterStrip (TapeEngine& e) : engine (e)
 {
     title.setJustificationType (juce::Justification::centred);
-    title.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    title.setFont (Porta::legend (14.0f));
     addAndMakeVisible (title);
 
     fader.setRange (0.0, 1.0);
@@ -1157,7 +1157,7 @@ void TapeTimeline::markRecording (double from, double to)
 
 juce::Rectangle<float> TapeTimeline::barArea() const
 {
-    return getLocalBounds().toFloat().reduced (8.0f, 0.0f).withTrimmedTop (4.0f).withHeight (28.0f);
+    return getLocalBounds().toFloat().reduced (8.0f, 0.0f).withTrimmedTop (5.0f).withHeight (24.0f);
 }
 
 double TapeTimeline::xToSample (float x) const
@@ -1823,7 +1823,7 @@ void ChannelStrip::paint (juce::Graphics& g)
     g.fillRect (r.getRight() - 1, r.getY() + 6, 1, r.getHeight() - 12);
 
     // knob captions under each knob
-    g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+    g.setFont (Porta::legend (Porta::captionSize));
     for (auto& [knob, label] : knobLabels)
     {
         g.setColour (Porta::ui.textDim);
@@ -2047,7 +2047,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     clickLevel.onValueChange = [this] { engine.metronome.level = (float) (clickLevel.getValue() / 100.0); };
     addAndMakeVisible (clickLevel);
     clickLevelLabel.setJustificationType (juce::Justification::centred);
-    clickLevelLabel.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    clickLevelLabel.setFont (Porta::legend (Porta::captionSize));
     addAndMakeVisible (clickLevelLabel);
     loopButton.setTooltip ("Loop between IN and OUT while playing (L)");
     sosButton.setTooltip ("Sound-on-sound: recording adds to the tape instead of replacing it (S)");
@@ -2063,12 +2063,13 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     addAndMakeVisible (keepKnob);
 
     keepLabel.setJustificationType (juce::Justification::centred);
-    keepLabel.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    keepLabel.setFont (Porta::legend (Porta::captionSize));
     addAndMakeVisible (keepLabel);
     addAndMakeVisible (master);
     addAndMakeVisible (loopIndicator);
     addAndMakeVisible (timeline);
-    tapeLabel.setFont (pitchLabel.getFont());
+    pitchLabel.setFont (Porta::legend (Porta::rowSize));
+    tapeLabel.setFont (Porta::legend (Porta::rowSize));
     addAndMakeVisible (tapeLabel);
 
     Porta::setLed (recButton, Porta::ledRed);
@@ -2336,11 +2337,22 @@ void MainComponent::showSettings()
     auto* content = new Content();
 
     content->lookLabel.setFont (juce::FontOptions (14.0f));
-    content->look.addItem ("Slate (teal 4-track)", 1 + (int) Porta::Look::slate);
-    content->look.addItem ("Stone (grey 4-track)", 1 + (int) Porta::Look::stone);
+    content->look.addSectionHeading ("Cassette 4-tracks");
+    content->look.addItem ("Original (silver, 1979)", 1 + (int) Porta::Look::original);
+    content->look.addItem ("Slate (teal, mid-90s)", 1 + (int) Porta::Look::slate);
+    content->look.addItem ("Stone (grey, early 90s)", 1 + (int) Porta::Look::stone);
+    content->look.addItem ("Graphite (grey and blue, late 80s)", 1 + (int) Porta::Look::graphite);
+    content->look.addItem ("Ember (black and orange, early 80s)", 1 + (int) Porta::Look::ember);
+    content->look.addSectionHeading ("Mixers and consoles");
     content->look.addItem ("Charcoal (black 6-channel)", 1 + (int) Porta::Look::charcoal);
     content->look.addItem ("Walnut (brown 8-track)", 1 + (int) Porta::Look::walnut);
-    content->look.setSelectedId (juce::jlimit (1, 4, settingsFile->getIntValue ("look", 1)), juce::dontSendNotification);
+    content->look.addItem ("Desk (70s British console)", 1 + (int) Porta::Look::desk);
+    content->look.addItem ("Studio (80s large console)", 1 + (int) Porta::Look::studio);
+    content->look.addSectionHeading ("Other gear");
+    content->look.addItem ("Reel (70s silver tape deck)", 1 + (int) Porta::Look::reel);
+    content->look.addItem ("Parlour (80s cream studio)", 1 + (int) Porta::Look::parlour);
+    content->look.addItem ("Gunmetal (90s digital multitrack)", 1 + (int) Porta::Look::gunmetal);
+    content->look.setSelectedId (juce::jlimit (1, 12, settingsFile->getIntValue ("look", 1)), juce::dontSendNotification);
     content->look.setTooltip ("The panel's colours");
     content->look.setComponentID ("look");
     content->look.onChange = [this, content]
@@ -2447,13 +2459,17 @@ void MainComponent::showShortcuts()
             { "E", "open the tape editor" },
             { "Cmd-S", "save the tape now" },
             { "Cmd-[  Cmd-]", "previous / next panel look" },
-            { "Cmd-1 to 4", "Slate / Stone / Charcoal / Walnut" },
+            { "Cmd-1 to 9", "pick a look (in the Settings menu's order)" },
             { "Cmd-/", "these shortcuts" } } },
         { "TAPE EDITOR", {
             { "Space", "play / stop" },
-            { "Drag", "slide a piece (selected track)" },
-            { "Cmd-drag", "copy a piece there" },
-            { "Delete", "delete the piece under the head" },
+            { "Drag empty tape", "select the pieces in a box" },
+            { "Click / Shift-click", "select a piece / add or remove one" },
+            { "Cmd-A", "select every piece" },
+            { "Drag a piece", "move the selected pieces" },
+            { "Cmd-drag", "copy them there" },
+            { "Drag the ruler", "move the tape" },
+            { "Delete", "delete the selection (or the piece at the head)" },
             { "S", "split" },
             { "J", "join" },
             { "Left  Right", "previous / next bar" },
@@ -2462,7 +2478,7 @@ void MainComponent::showShortcuts()
             { "Shift (hold)", "all tracks" },
             { "-  +", "zoom out / in" },
             { "Cmd-Z", "undo" },
-            { "Esc", "close the editor" } } } };
+            { "Esc", "clear the selection, then close" } } } };
     int h = 0;
     for (const auto& section : content->sections)
         h = std::max (h, Content::heightOf (section));
@@ -2653,7 +2669,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             stepLook (code == ']' || c == ']' ? 1 : -1);
             return true;
         }
-        if (code >= '1' && code <= '4')
+        if (code >= '1' && code <= '9')
         {
             setLookByOrder (code - '1');
             return true;
@@ -2953,11 +2969,14 @@ void MainComponent::showTapeEditor()
 }
 
 // the looks in the order the Settings menu lists them
-static constexpr Porta::Look lookOrder[] = { Porta::Look::slate, Porta::Look::stone, Porta::Look::charcoal, Porta::Look::walnut };
+static constexpr Porta::Look lookOrder[] = { Porta::Look::original, Porta::Look::slate, Porta::Look::stone, Porta::Look::graphite, Porta::Look::ember,
+                                             Porta::Look::charcoal, Porta::Look::walnut, Porta::Look::desk, Porta::Look::studio,
+                                             Porta::Look::reel, Porta::Look::parlour, Porta::Look::gunmetal };
+static constexpr int numLooks = (int) std::size (lookOrder);
 
 void MainComponent::setLookByOrder (int index)
 {
-    const auto l = lookOrder[(size_t) juce::jlimit (0, 3, index)];
+    const auto l = lookOrder[(size_t) juce::jlimit (0, numLooks - 1, index)];
     settingsFile->setValue ("look", 1 + (int) l);
     applyLook();
     for (int i = juce::TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)   // an open Settings dialog follows
@@ -2974,15 +2993,15 @@ void MainComponent::setLookByOrder (int index)
 void MainComponent::stepLook (int delta)
 {
     int at = 0;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < numLooks; ++i)
         if (lookOrder[i] == Porta::look)
             at = i;
-    setLookByOrder ((at + delta + 4) % 4);
+    setLookByOrder ((at + delta + numLooks) % numLooks);
 }
 
 void MainComponent::applyLook()
 {
-    Porta::setLook ((Porta::Look) (juce::jlimit (1, 4, settingsFile->getIntValue ("look", 1)) - 1));
+    Porta::setLook ((Porta::Look) (juce::jlimit (1, 12, settingsFile->getIntValue ("look", 1)) - 1));
     panelSurface = {};   // redrawn for the new finish
     if (auto* laf = dynamic_cast<PortaLookAndFeel*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
         laf->applyPalette();
@@ -3050,34 +3069,59 @@ void MainComponent::drawPanelSurface()
             }
             break;
         }
-        case Porta::Finish::console:
+        case Porta::Finish::aluminium:
         {
-            // a rosewood cheek down the right-hand side, like the console's end panels
-            auto cheek = juce::Rectangle<float> ((float) w - 10.0f, 0.0f, 10.0f, (float) h);
-            const juce::Colour wood (0xff4a1d16);
-            g.setGradientFill (juce::ColourGradient (wood.brighter (0.25f), cheek.getX(), 0.0f, wood.darker (0.35f), cheek.getRight(), 0.0f, false));
-            g.fillRect (cheek);
-            for (int i = 0; i < 26; ++i)   // grain: long, slightly wandering streaks
+            // brushed aluminium: dense, fine horizontal hairlines, light and dark
+            for (float y = 0.0f; y < (float) h; y += 0.5f)
             {
-                juce::Path grain;
-                float x = cheek.getX() + rng.nextFloat() * cheek.getWidth();
-                grain.startNewSubPath (x, 0.0f);
-                for (float y = 40.0f; y < (float) h + 40.0f; y += 40.0f)
-                {
-                    x = juce::jlimit (cheek.getX(), cheek.getRight(), x + (rng.nextFloat() - 0.5f) * 1.2f);
-                    grain.lineTo (x, y);
-                }
-                g.setColour ((rng.nextBool() ? wood.darker (0.6f) : wood.brighter (0.5f)).withAlpha (0.25f + 0.25f * rng.nextFloat()));
-                g.strokePath (grain, juce::PathStrokeType (0.3f + rng.nextFloat() * 0.6f));
+                const float v = rng.nextFloat();
+                if (v < 0.25f)
+                    continue;
+                g.setColour ((v > 0.62f ? juce::Colours::white : juce::Colours::black).withAlpha (0.03f + 0.05f * rng.nextFloat()));
+                const float x0 = rng.nextFloat() * (float) w * 0.4f - (float) w * 0.1f;
+                g.fillRect (x0, y, (float) w * (0.4f + rng.nextFloat() * 0.8f), 0.5f);
             }
-            g.setColour (juce::Colours::black.withAlpha (0.5f));   // where the panel meets the wood
-            g.fillRect (cheek.getX() - 1.0f, 0.0f, 1.0f, (float) h);
-            g.setColour (juce::Colours::white.withAlpha (0.12f));
-            g.fillRect (cheek.getX(), 0.0f, 0.5f, (float) h);
+            break;
+        }
+        case Porta::Finish::enamel:
+        {
+            // baked enamel: a soft, uneven sheen (orange peel), no grain
+            for (int i = 0; i < w * h / 1400; ++i)
+            {
+                const float r = 4.0f + rng.nextFloat() * 14.0f;
+                g.setColour ((rng.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha (0.012f + 0.012f * rng.nextFloat()));
+                g.fillEllipse (juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre ({ rng.nextFloat() * (float) w, rng.nextFloat() * (float) h }));
+            }
             break;
         }
         case Porta::Finish::plastic:
             break;
+    }
+
+    if (p.woodCheek)
+    {
+        // a wooden end cheek down the right-hand side
+        auto cheek = juce::Rectangle<float> ((float) w - 10.0f, 0.0f, 10.0f, (float) h);
+        const auto wood = p.wood;
+        g.setGradientFill (juce::ColourGradient (wood.brighter (0.25f), cheek.getX(), 0.0f, wood.darker (0.35f), cheek.getRight(), 0.0f, false));
+        g.fillRect (cheek);
+        for (int i = 0; i < 26; ++i)   // grain: long, slightly wandering streaks
+        {
+            juce::Path grain;
+            float x = cheek.getX() + rng.nextFloat() * cheek.getWidth();
+            grain.startNewSubPath (x, 0.0f);
+            for (float y = 40.0f; y < (float) h + 40.0f; y += 40.0f)
+            {
+                x = juce::jlimit (cheek.getX(), cheek.getRight(), x + (rng.nextFloat() - 0.5f) * 1.2f);
+                grain.lineTo (x, y);
+            }
+            g.setColour ((rng.nextBool() ? wood.darker (0.6f) : wood.brighter (0.5f)).withAlpha (0.25f + 0.25f * rng.nextFloat()));
+            g.strokePath (grain, juce::PathStrokeType (0.3f + rng.nextFloat() * 0.6f));
+        }
+        g.setColour (juce::Colours::black.withAlpha (0.5f));   // where the panel meets the wood
+        g.fillRect (cheek.getX() - 1.0f, 0.0f, 1.0f, (float) h);
+        g.setColour (juce::Colours::white.withAlpha (0.12f));
+        g.fillRect (cheek.getX(), 0.0f, 0.5f, (float) h);
     }
 }
 
@@ -3092,7 +3136,7 @@ void MainComponent::paint (juce::Graphics& g)
 
     // Slightly recessed bands behind the display/pitch area and the transport, like the panel's sections.
     // (they stop short of the wood cheek on the console finish)
-    const int cheek = Porta::ui.finish == Porta::Finish::console ? 11 : 0;
+    const int cheek = Porta::ui.woodCheek ? 11 : 0;
     const auto top = topBand.withTrimmedRight (cheek), bottomB = bottomBand.withTrimmedRight (cheek);
     g.setColour (Porta::ui.bodyDark.withAlpha (0.55f));
     g.fillRect (top);
@@ -3110,7 +3154,7 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (Porta::ui.bodyLight.withAlpha (0.5f));
         g.drawRoundedRectangle (p.reduced (0.5f), 6.0f, 1.0f);
         g.setColour (Porta::ui.textDim);
-        g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        g.setFont (Porta::legend (Porta::sectionSize));
         g.drawText (name, panel.reduced (12, 5).removeFromTop (14), juce::Justification::centredLeft);
     }
 }

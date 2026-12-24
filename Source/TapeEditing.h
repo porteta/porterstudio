@@ -21,6 +21,14 @@ public:
         bool isValid() const            { return start >= 0 && end > start; }
     };
 
+    // A piece of tape on a track, as the editor selects it
+    struct Piece
+    {
+        int track = 0;
+        int64_t start = 0, end = 0;
+        bool operator== (const Piece&) const = default;
+    };
+
     // The take under the tape head (or `at`) on a track, -1 if it's in a gap.
     int takeAt (int track, int64_t at) const;
     Range takeRangeAt (int track, int64_t at) const;
@@ -36,6 +44,13 @@ public:
     // it replaces whatever it lands on.
     bool slide (int track, int takeIndex, int64_t newStart, bool copy = false);
     Range slideLimits (int track, int takeIndex) const;   // where its start can go (on the reel): [start, end]
+
+    // Several pieces at once, on any tracks, as one edit. Moving (or copying) shifts them all by the
+    // same amount; pieces that touched stay touching, exactly. Each replaces what it lands on.
+    bool move (const std::vector<Piece>&, int64_t delta, bool copy = false);
+    Range moveLimits (const std::vector<Piece>&) const;   // the delta range that keeps them all on the reel
+    bool remove (const std::vector<Piece>&);              // blank them
+    bool exists (const Piece&) const;                     // still a piece on the tape, exactly
 
     bool canUndo() const;
     bool undo();
@@ -68,6 +83,7 @@ private:
     void put (int track, int c, int64_t from, const std::vector<float>&);
     void markChanged (int track, int64_t lastWritten);
     uint64_t generationSum() const;
+    void blank (int track, Range);   // inside an edit: zero the range with fades either side
 
     TapeEngine& engine;
     std::vector<Undo> undoStack;

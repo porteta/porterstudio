@@ -15,10 +15,10 @@ namespace
 //==============================================================================
 TakeLanes::TakeLanes (TapeEngine& e, TapeEditing& ed, TapeEditor& o) : engine (e), editing (ed), owner (o)
 {
-    setTooltip ("The tape moves under the head in the middle. Drag the tape or scroll to move it, click a spot to bring it "
-                "to the head, Cmd-scroll to zoom. Click a lane to select its track. Drag a piece on the selected track "
-                "to slide it, or Cmd-drag to copy it there. It replaces whatever it lands on; with SNAP on bars it lands on bar lines "
-                "(Option for anywhere).");
+    setTooltip ("The tape moves under the head in the middle. Drag the ruler or scroll to move it, click a spot to bring it "
+                "to the head, Cmd-scroll to zoom. Drag on empty tape to select pieces (Shift adds), or click a piece; "
+                "Shift-click adds or removes one. Drag selected pieces to move them, Cmd-drag to copy them. They replace "
+                "whatever they land on; with SNAP on bars they land on bar lines (Option for anywhere).");
 }
 
 float TakeLanes::headX() const
@@ -153,14 +153,17 @@ void TakeLanes::paint (juce::Graphics& g)
         if (x0 > (float) gutter)
             g.fillRect ((float) gutter, (float) ruler, x0 - (float) gutter, (float) (getHeight() - ruler));
 
-        // takes, with their waveform (one being slid is drawn last, on top of what it's moving over)
+        // pieces, with their waveform (ones being moved are drawn last, on top of what they're moving over)
+        const bool hasSelection = ! owner.getSelection().empty();
         auto drawTake = [&] (int t, const TapeEngine::Take& take, int64_t offset, bool sliding)
         {
             const auto lane = laneRect (t).reduced (0.0f, 4.0f);
             if ((double) (take.end + offset) < v0 || (double) (take.start + offset) > v1)
                 return;
-            const bool active = (t == selected || all) && target.isValid()
-                                && take.start < target.end && take.end > target.start;
+            const bool chosen = owner.isSelected ({ t, take.start, take.end });
+            // blue marks what DELETE acts on: the selection, or with none, the piece under the head
+            const bool active = chosen || (! hasSelection && (t == selected || all) && target.isValid()
+                                           && take.start < target.end && take.end > target.start);
             const auto colour = active || sliding ? takeBlue : (t == selected ? takeOrange : takeGrey);
             const float x0t = sampleToX ((double) (take.start + offset)), x1t = sampleToX ((double) (take.end + offset));
             const auto r = juce::Rectangle<float> (x0t, lane.getY(), std::max (2.0f, x1t - x0t), lane.getHeight());
@@ -169,10 +172,10 @@ void TakeLanes::paint (juce::Graphics& g)
                 g.setColour (laneBgSel);   // hide what it would replace
                 g.fillRect (r);
             }
-            g.setColour (colour.withAlpha (0.22f));
+            g.setColour (colour.withAlpha (chosen || sliding ? 0.34f : 0.22f));
             g.fillRoundedRectangle (r, 3.0f);
 
-            // the take's own audio (read from where it is now while it's being slid)
+            // the piece's own audio (read from where it is now while it's being moved)
             g.setColour (colour.withAlpha (0.9f));
             const float mid = r.getCentreY(), halfH = r.getHeight() * 0.42f;
             const int px0 = std::max ((int) std::floor (r.getX()), gutter), px1 = std::min ((int) std::ceil (r.getRight()), getWidth());
@@ -185,35 +188,47 @@ void TakeLanes::paint (juce::Graphics& g)
                 const float hgt = std::max (0.75f, std::sqrt (std::min (1.0f, peakIn (t, from, to))) * halfH);
                 g.fillRect ((float) px, mid - hgt, 1.25f, hgt * 2.0f);
             }
-            g.setColour (colour);
-            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            g.setColour (chosen || sliding ? colour.brighter (0.5f) : colour);
+            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, chosen || sliding ? 2.0f : 1.0f);
         };
 
-        const bool sliding = drag == Drag::slide && dragMoved && slideTake >= 0
-                             && slideTake < (int) engine.takes[(size_t) selected].size();
-        const bool copying = sliding && juce::ModifierKeys::currentModifiers.isCommandDown();
+        const bool movingNow = drag == Drag::move && dragMoved && ! moving.empty();
+        const bool copying = movingNow && juce::ModifierKeys::currentModifiers.isCommandDown();
+        auto isMoving = [&] (int t, const TapeEngine::Take& take)
+        {
+            return movingNow && std::find (moving.begin(), moving.end(), TapeEditing::Piece { t, take.start, take.end }) != moving.end();
+        };
         for (int t = 0; t < TapeEngine::numTracks; ++t)
+            for (const auto& take : engine.takes[(size_t) t])
+                if (copying || ! isMoving (t, take))
+                    drawTake (t, take, 0, false);
+        if (movingNow)
         {
-            const auto& list = engine.takes[(size_t) t];
-            for (int i = 0; i < (int) list.size(); ++i)
-                if (! (sliding && ! copying && t == selected && i == slideTake))
-                    drawTake (t, list[(size_t) i], 0, false);
-        }
-        if (sliding)
-        {
-            const auto take = engine.takes[(size_t) selected][(size_t) slideTake];
-            if (! copying)
+            for (const auto& p : moving)
             {
-                const auto lane = laneRect (selected).reduced (0.0f, 4.0f);
-                g.setColour (takeOrange.withAlpha (0.35f));   // where it was
-                g.drawRect (juce::Rectangle<float> (sampleToX ((double) take.start), lane.getY(),
-                                                    sampleToX ((double) take.end) - sampleToX ((double) take.start), lane.getHeight()), 1.0f);
+                if (! copying)
+                {
+                    const auto lane = laneRect (p.track).reduced (0.0f, 4.0f);
+                    g.setColour (takeOrange.withAlpha (0.35f));   // where it was
+                    g.drawRect (juce::Rectangle<float> (sampleToX ((double) p.start), lane.getY(),
+                                                        sampleToX ((double) p.end) - sampleToX ((double) p.start), lane.getHeight()), 1.0f);
+                }
             }
-            drawTake (selected, take, slidePreview - take.start, true);
+            for (const auto& p : moving)
+                drawTake (p.track, { p.start, p.end }, moveDelta, true);
+        }
+
+        // the selection box being drawn
+        if (drag == Drag::box && dragMoved)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.07f));
+            g.fillRect (box);
+            g.setColour (juce::Colours::white.withAlpha (0.55f));
+            g.drawRect (box, 1.0f);
         }
 
         // with ALL TRACKS, the stretch a DELETE or SPLIT acts on, outlined across every lane
-        if (target.isValid() && all)
+        if (target.isValid() && all && ! hasSelection)
         {
             const float xa = sampleToX ((double) target.start), xb = sampleToX ((double) target.end);
             g.setColour (takeBlue.withAlpha (0.85f));
@@ -248,40 +263,69 @@ void TakeLanes::paint (juce::Graphics& g)
     }
 }
 
+std::vector<TapeEditing::Piece> TakeLanes::piecesIn (juce::Rectangle<float> r) const
+{
+    std::vector<TapeEditing::Piece> found;
+    const auto t0 = (int64_t) xToSample (r.getX()), t1 = (int64_t) xToSample (r.getRight());
+    for (int t = laneAt (r.getY()); t <= laneAt (r.getBottom()); ++t)
+        for (const auto& take : engine.takes[(size_t) t])
+            if (take.start < t1 && take.end > t0)
+                found.push_back ({ t, take.start, take.end });
+    return found;
+}
+
 void TakeLanes::mouseDown (const juce::MouseEvent& e)
 {
     drag = Drag::none;
     dragMoved = false;
-    dragStartX = (float) e.x;
+    dragStart = e.position;
     dragStartPosition = engine.getPositionSamples();
-    if (e.y >= ruler)
-        owner.selectTrack (laneAt ((float) e.y));
+    moving.clear();
+    moveDelta = 0;
+
+    if (e.y < ruler)   // the ruler moves the tape
+    {
+        drag = Drag::scrub;
+        return;
+    }
+    const int t = laneAt ((float) e.y);
+    owner.selectTrack (t);
     if (e.x < gutter)
         return;
 
-    const int t = owner.getSelectedTrack();
-    if (e.y >= ruler && engine.isFullyStopped())
+    const int i = editing.takeAt (t, (int64_t) xToSample ((float) e.x));
+    if (i < 0)
     {
-        const int i = editing.takeAt (t, (int64_t) xToSample ((float) e.x));
-        if (i >= 0)
-        {
-            drag = Drag::slide;
-            slideTake = i;
-            slideStart = slidePreview = engine.takes[(size_t) t][(size_t) i].start;
-            return;
-        }
+        // empty tape: a box selects what it touches (Shift adds to what's selected)
+        drag = Drag::box;
+        boxBase = e.mods.isShiftDown() ? owner.getSelection() : std::vector<TapeEditing::Piece> {};
+        return;
     }
-    drag = Drag::scrub;
+
+    const auto& take = engine.takes[(size_t) t][(size_t) i];
+    const TapeEditing::Piece piece { t, take.start, take.end };
+    if (e.mods.isShiftDown())
+    {
+        owner.toggleSelected (piece);
+        return;
+    }
+    if (! owner.isSelected (piece))
+        owner.setSelection ({ piece });
+    if (engine.isFullyStopped())
+    {
+        drag = Drag::move;
+        moving = owner.getSelection();
+    }
 }
 
 void TakeLanes::mouseDrag (const juce::MouseEvent& e)
 {
     if (drag == Drag::none)
         return;
-    if (! dragMoved && std::abs (e.getDistanceFromDragStartX()) < 3)
+    if (! dragMoved && e.position.getDistanceFrom (dragStart) < 3.0f)
         return;
     dragMoved = true;
-    const double delta = (double) ((float) e.x - dragStartX) * samplesPerPixel();
+    const double delta = (double) (e.position.x - dragStart.x) * samplesPerPixel();
 
     if (drag == Drag::scrub)
     {
@@ -289,24 +333,59 @@ void TakeLanes::mouseDrag (const juce::MouseEvent& e)
         return;
     }
 
+    if (drag == Drag::box)
+    {
+        box = juce::Rectangle<float> (dragStart, e.position).getIntersection (getLocalBounds().toFloat().withTrimmedLeft ((float) gutter)
+                                                                                                  .withTrimmedTop ((float) ruler));
+        auto chosen = boxBase;
+        for (auto& p : piecesIn (box))
+            if (std::find (chosen.begin(), chosen.end(), p) == chosen.end())
+                chosen.push_back (p);
+        owner.setSelection (std::move (chosen));
+        repaint();
+        return;
+    }
+
+    // moving the selection: its first piece snaps to bar lines with SNAP on bars (Option: anywhere)
     setMouseCursor (e.mods.isCommandDown() ? juce::MouseCursor::CopyingCursor : juce::MouseCursor::DraggingHandCursor);
-    const int t = owner.getSelectedTrack();
-    const auto limits = editing.slideLimits (t, slideTake);
-    auto start = (double) slideStart + delta;
+    int64_t first = INT64_MAX;
+    for (auto& p : moving)
+        first = std::min (first, p.start);
+    auto target = (double) first + delta;
     if (owner.snapMode() == SnapMode::bars && ! e.mods.isAltDown())
-        start = engine.nearestBarLine (start);
-    slidePreview = juce::jlimit (limits.start, limits.end, (int64_t) std::llround (start));
+        target = engine.nearestBarLine (target);
+    const auto limits = editing.moveLimits (moving);
+    moveDelta = juce::jlimit (limits.start, limits.end, (int64_t) std::llround (target) - first);
     repaint();
 }
 
 void TakeLanes::mouseUp (const juce::MouseEvent& e)
 {
-    if (! dragMoved && e.x >= gutter)
-        engine.locateTo (xToSample ((float) e.x));   // a click brings that spot to the head
-    else if (drag == Drag::slide && dragMoved)
-        editing.slide (owner.getSelectedTrack(), slideTake, slidePreview, e.mods.isCommandDown());   // Cmd: copy
+    if (! dragMoved)
+    {
+        if (e.x >= gutter)
+            engine.locateTo (xToSample ((float) e.x));   // a click brings that spot to the head
+        if (drag == Drag::box && ! e.mods.isShiftDown())
+            owner.setSelection ({});                      // and a click on empty tape lets go of the selection
+    }
+    else if (drag == Drag::move && moveDelta != 0)
+    {
+        const bool copy = e.mods.isCommandDown();
+        if (editing.move (moving, moveDelta, copy))
+        {
+            auto moved = moving;   // the selection follows the pieces (or picks up the copies)
+            for (auto& p : moved)
+            {
+                p.start += moveDelta;
+                p.end += moveDelta;
+            }
+            owner.setSelection (std::move (moved));
+        }
+    }
     setMouseCursor (juce::MouseCursor::NormalCursor);
     drag = Drag::none;
+    moving.clear();
+    box = {};
     owner.refresh();
 }
 
@@ -335,7 +414,8 @@ TapeEditor::TapeEditor (TapeEngine& e, TapeEditing& ed, Hooks h)
     for (auto* l : { &info, &hint })
         addAndMakeVisible (l);
 
-    deleteButton.setTooltip ("Delete (Delete key): blank the piece under the head. With ALL TRACKS, that stretch on every track.");
+    deleteButton.setTooltip ("Delete (Delete key): blank the selected pieces, or with none selected, the piece under the head "
+                             "(with ALL TRACKS, that stretch on every track)");
     splitButton.setTooltip ("Split (S): cut the piece under the head in two there. With ALL TRACKS, every track's piece there.");
     joinButton.setTooltip ("Join (J): join the piece under the head to its nearest neighbour on either side");
     allButton.setTooltip ("Edit all eight tracks together (or hold Shift)");
@@ -387,6 +467,35 @@ void TapeEditor::selectTrack (int t)
     refresh();
 }
 
+void TapeEditor::setSelection (std::vector<TapeEditing::Piece> pieces)
+{
+    selection = std::move (pieces);
+    refresh();
+}
+
+bool TapeEditor::isSelected (const TapeEditing::Piece& p) const
+{
+    return std::find (selection.begin(), selection.end(), p) != selection.end();
+}
+
+void TapeEditor::toggleSelected (const TapeEditing::Piece& p)
+{
+    if (auto it = std::find (selection.begin(), selection.end(), p); it != selection.end())
+        selection.erase (it);
+    else
+        selection.push_back (p);
+    refresh();
+}
+
+void TapeEditor::selectAll()
+{
+    std::vector<TapeEditing::Piece> all;
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
+        for (const auto& take : engine.takes[(size_t) t])
+            all.push_back ({ t, take.start, take.end });
+    setSelection (std::move (all));
+}
+
 bool TapeEditor::allTracks() const
 {
     return allLatched || juce::ModifierKeys::currentModifiers.isShiftDown();
@@ -403,7 +512,15 @@ TapeEditing::Range TapeEditor::activeRange() const
 
 void TapeEditor::doDelete()
 {
-    editing.remove (activeRange(), allTracks() ? TapeEditing::allTracks : selected);
+    if (! selection.empty())
+    {
+        if (editing.remove (selection))
+            selection.clear();
+    }
+    else
+    {
+        editing.remove (activeRange(), allTracks() ? TapeEditing::allTracks : selected);
+    }
     refresh();
 }
 
@@ -455,6 +572,9 @@ void TapeEditor::jumpBar (int direction)
 
 void TapeEditor::refresh()
 {
+    // let go of pieces that aren't on the tape any more (undone, split, recorded over...)
+    selection.erase (std::remove_if (selection.begin(), selection.end(), [this] (const TapeEditing::Piece& p) { return ! editing.exists (p); }),
+                     selection.end());
     lanes.refresh();
 
     const bool stopped = engine.isFullyStopped();
@@ -463,7 +583,7 @@ void TapeEditor::refresh()
     const bool all = allTracks();
 
     allButton.setToggleState (all, juce::dontSendNotification);   // lit while Shift is held, too
-    deleteButton.setEnabled (stopped && range.isValid());
+    deleteButton.setEnabled (stopped && (range.isValid() || ! selection.empty()));
     bool canSplit = false;
     for (int t = 0; t < TapeEngine::numTracks; ++t)
         if (all || t == selected)
@@ -481,6 +601,14 @@ void TapeEditor::refresh()
         text << "   PIECE " << (i + 1) << " OF " << (int) list.size() << "   " << tapeLengthText (engine, list[(size_t) i].length());
     else
         text << "   " << (int) list.size() << (list.size() == 1 ? " PIECE" : " PIECES") << ", NONE UNDER THE HEAD";
+    if (! selection.empty())
+    {
+        int tracks = 0;
+        for (int t = 0; t < TapeEngine::numTracks; ++t)
+            tracks += std::any_of (selection.begin(), selection.end(), [t] (const TapeEditing::Piece& p) { return p.track == t; }) ? 1 : 0;
+        text = juce::String ((int) selection.size()) + (selection.size() == 1 ? " PIECE" : " PIECES") + " SELECTED"
+             + (tracks > 1 ? " ON " + juce::String (tracks) + " TRACKS" : juce::String());
+    }
     info.setText (text, juce::dontSendNotification);
     hint.setText (! stopped ? "Stop the tape to edit" : juce::String(), juce::dontSendNotification);
 }
@@ -491,6 +619,11 @@ bool TapeEditor::keyPressed (const juce::KeyPress& key)
     const auto code = key.getKeyCode();
     if (key == juce::KeyPress::escapeKey)
     {
+        if (! selection.empty())
+        {
+            setSelection ({});
+            return true;
+        }
         if (auto* w = findParentComponentOfClass<juce::DocumentWindow>())
             w->setVisible (false);
         return true;
@@ -503,6 +636,7 @@ bool TapeEditor::keyPressed (const juce::KeyPress& key)
     if (mods.isCommandDown())
     {
         if (code == 'Z' && ! mods.isShiftDown()) { doUndo(); return true; }
+        if (code == 'A') { selectAll(); return true; }
         return false;
     }
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { doDelete(); return true; }

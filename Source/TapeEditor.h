@@ -5,10 +5,10 @@
 
 class TapeEditor;
 
-// The tracks as lanes of takes, OP-1 style: the tape head stays in the middle and the tape moves
-// under it. Drag the tape (or scroll) to move it; click a spot to bring it to the head; click a
-// lane to select its track; drag a take on the selected track to slide it, Cmd-drag to copy it
-// (tape stopped).
+// The tracks as lanes of pieces, OP-1 style: the tape head stays in the middle and the tape moves
+// under it. Drag the ruler (or scroll) to move it; click a spot to bring it to the head. Drag on
+// empty tape to box-select pieces on any lanes (Shift adds); click a piece to select it, Shift-click
+// to add or remove it. Drag selected pieces to move them, Cmd-drag to copy them (tape stopped).
 class TakeLanes : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -39,12 +39,15 @@ private:
     double position = 0.0;
     double secondsAcross = 24.0;
 
-    enum class Drag { none, scrub, slide } drag = Drag::none;
+    std::vector<TapeEditing::Piece> piecesIn (juce::Rectangle<float>) const;
+
+    enum class Drag { none, scrub, move, box } drag = Drag::none;
     bool dragMoved = false;
-    float dragStartX = 0.0f;
+    juce::Point<float> dragStart;
     double dragStartPosition = 0.0;
-    int slideTake = -1;
-    int64_t slideStart = 0, slidePreview = 0;
+    std::vector<TapeEditing::Piece> moving, boxBase;   // what's being moved; the selection a Shift-box adds to
+    int64_t moveDelta = 0;
+    juce::Rectangle<float> box;
 };
 
 // The tape editor window's content: the lanes, and the keys that edit them.
@@ -73,6 +76,12 @@ public:
     TapeEditing::Range activeRange() const;   // the take under the head (the same stretch on every track with ALL)
     juce::String trackName (int t) const { return hooks.trackName != nullptr ? hooks.trackName (t) : "Track " + juce::String (t + 1); }
 
+    // selected pieces (box-drag or click in the lanes); DELETE and dragging act on them
+    const std::vector<TapeEditing::Piece>& getSelection() const   { return selection; }
+    void setSelection (std::vector<TapeEditing::Piece>);
+    bool isSelected (const TapeEditing::Piece&) const;
+    void toggleSelected (const TapeEditing::Piece&);
+
 private:
     void timerCallback() override;
     void doDelete();
@@ -87,6 +96,8 @@ private:
     TapeEditing& editing;
     Hooks hooks;
     int selected = 0;
+    std::vector<TapeEditing::Piece> selection;
+    void selectAll();
     bool allLatched = false;   // ALL TRACKS, as clicked (Shift lights it too)
 
     TakeLanes lanes;

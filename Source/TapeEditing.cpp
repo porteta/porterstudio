@@ -216,24 +216,26 @@ bool TapeEditing::remove (Range r, int track)
 
     beginEdit ("Delete");
     for (int t : targets)
-    {
-        if (engine.track (t).extent.load() + 1 <= r.start - h)
-            continue;   // nothing recorded there
-        save (t, r.start - h, r.end + h);
-        for (int c = 0; c < channelsOf (t); ++c)
-        {
-            const auto orig = grab (t, c, r.start - h, r.end + h);
-            float* d = engine.trackData (t, c);
-            std::fill (d + r.start, d + r.end, 0.0f);
-            // the tape either side fades into and out of the blank, like a diagonal cut
-            writeJoin (d, r.start, engine.getTapeLength(), orig.data(), nullptr);
-            writeJoin (d, r.end, engine.getTapeLength(), nullptr, orig.data() + (r.end - r.start));
-        }
-        TapeEngine::removeRange (engine.takes[(size_t) t], r.start, r.end);
-        ++engine.track (t).audioGeneration;
-    }
+        if (engine.track (t).extent.load() + 1 > r.start - h)   // (nothing recorded there otherwise)
+            blank (t, r);
     finishEdit (true);
     return true;
+}
+
+void TapeEditing::blank (int t, Range r)
+{
+    save (t, r.start - h, r.end + h);
+    for (int c = 0; c < channelsOf (t); ++c)
+    {
+        const auto orig = grab (t, c, r.start - h, r.end + h);
+        float* d = engine.trackData (t, c);
+        std::fill (d + r.start, d + r.end, 0.0f);
+        // the tape either side fades into and out of the blank, like a diagonal cut
+        writeJoin (d, r.start, engine.getTapeLength(), orig.data(), nullptr);
+        writeJoin (d, r.end, engine.getTapeLength(), nullptr, orig.data() + (r.end - r.start));
+    }
+    TapeEngine::removeRange (engine.takes[(size_t) t], r.start, r.end);
+    ++engine.track (t).audioGeneration;
 }
 
 bool TapeEditing::split (int track, int64_t at)
@@ -296,60 +298,161 @@ bool TapeEditing::slide (int track, int takeIndex, int64_t newStart, bool copy)
 {
     if (! ready() || track < 0)
         return false;
-    const auto limits = slideLimits (track, takeIndex);
-    if (limits.start < 0)
+    const auto& list = engine.takes[(size_t) track];
+    if (takeIndex < 0 || takeIndex >= (int) list.size())
         return false;
-    auto& list = engine.takes[(size_t) track];
     const auto take = list[(size_t) takeIndex];
-    newStart = juce::jlimit (limits.start, limits.end, newStart);
-    if (newStart == take.start)
+    return move ({ Piece { track, take.start, take.end } }, newStart - take.start, copy);
+}
+
+bool TapeEditing::exists (const Piece& p) const
+{
+    if (p.track < 0 || p.track >= TapeEngine::numTracks)
+        return false;
+    for (auto& take : engine.takes[(size_t) p.track])
+        if (take.start == p.start && take.end == p.end)
+            return true;
+    return false;
+}
+
+TapeEditing::Range TapeEditing::moveLimits (const std::vector<Piece>& pieces) const
+{
+    if (pieces.empty())
+        return {};
+    int64_t first = INT64_MAX, last = 0;
+    for (auto& p : pieces)
+    {
+        first = std::min (first, p.start);
+        last = std::max (last, p.end);
+    }
+    return { -first, std::max<int64_t> (-first, engine.getTapeLength() - 4 - last) };   // (start may be negative here)
+}
+
+bool TapeEditing::move (const std::vector<Piece>& input, int64_t delta, bool copy)
+{
+    if (! ready() || input.empty())
+        return false;
+    for (auto& p : input)
+        if (! exists (p))
+            return false;
+    const auto limits = moveLimits (input);
+    delta = juce::jlimit (limits.start, limits.end, delta);
+    if (delta == 0)
         return false;
 
-    beginEdit (copy ? "Copy" : "Slide");
-    const auto len = take.length(), newEnd = newStart + len;
-    save (track, std::min (take.start, newStart) - h, std::max (take.end, newEnd) + h);
-    for (int c = 0; c < channelsOf (track); ++c)
+    const bool single = input.size() == 1;
+    beginEdit (copy ? (single ? "Copy" : "Copy Pieces") : (single ? "Slide" : "Move Pieces"));
+
+    for (int t = 0; t < TapeEngine::numTracks; ++t)
     {
-        const auto audio = grab (track, c, take.start, take.end);
-        float* d = engine.trackData (track, c);
+        std::vector<Piece> pieces;
+        for (auto& p : input)
+            if (p.track == t)
+                pieces.push_back (p);
+        if (pieces.empty())
+            continue;
+        std::sort (pieces.begin(), pieces.end(), [] (const Piece& a, const Piece& b) { return a.start < b.start; });
+
+        // keep everything this touches for undo, before changing anything
+        for (auto& p : pieces)
+        {
+            save (t, p.start - h, p.end + h);
+            save (t, p.start + delta - h, p.end + delta + h);
+        }
+
+        const int numCh = channelsOf (t);
+        std::array<std::vector<std::vector<float>>, 2> audio;   // [channel][piece]
+        for (int c = 0; c < numCh; ++c)
+            for (auto& p : pieces)
+                audio[(size_t) c].push_back (grab (t, c, p.start, p.end));
+
+        for (int c = 0; c < numCh; ++c)
+        {
+            float* d = engine.trackData (t, c);
+            if (! copy)
+                for (auto& p : pieces)
+                    std::fill (d + p.start, d + p.end, 0.0f);
+
+            // what's under each landing edge, before anything is laid down. An edge where two of the
+            // pieces touch stays an exact butt join; elsewhere, over other audio, the piece and that
+            // audio crossfade so the cut doesn't click.
+            auto hasSound = [d, this] (int64_t from, int64_t to)
+            {
+                for (auto i = std::max<int64_t> (0, from); i < std::min (engine.getTapeLength(), to); ++i)
+                    if (d[i] != 0.0f)
+                        return true;
+                return false;
+            };
+            struct Edge { bool join; std::vector<float> under; };
+            std::vector<Edge> ins, outs;
+            for (size_t i = 0; i < pieces.size(); ++i)
+            {
+                const auto s0 = pieces[i].start + delta, s1 = pieces[i].end + delta;
+                const bool touchBefore = i > 0 && pieces[i - 1].end == pieces[i].start;
+                const bool touchAfter = i + 1 < pieces.size() && pieces[i + 1].start == pieces[i].end;
+                ins.push_back ({ ! touchBefore && hasSound (s0 - h, s0 + h), grab (t, c, s0 - h, s0 + h) });
+                outs.push_back ({ ! touchAfter && hasSound (s1 - h, s1 + h), grab (t, c, s1 - h, s1 + h) });
+            }
+
+            for (size_t i = 0; i < pieces.size(); ++i)
+                put (t, c, pieces[i].start + delta, audio[(size_t) c][i]);
+
+            for (size_t i = 0; i < pieces.size(); ++i)
+            {
+                const auto& a = audio[(size_t) c][i];
+                const auto len = (int64_t) a.size();
+                const auto n = std::min<int64_t> (h, len);
+                if (ins[i].join)
+                {
+                    std::vector<float> in (2 * h, 0.0f);   // silence, then the piece's first samples
+                    std::copy (a.begin(), a.begin() + n, in.begin() + h);
+                    writeJoin (d, pieces[i].start + delta, engine.getTapeLength(), ins[i].under.data(), in.data());
+                }
+                if (outs[i].join)
+                {
+                    std::vector<float> out (2 * h, 0.0f);   // the piece's last samples, then silence
+                    std::copy (a.end() - n, a.end(), out.begin() + (h - n));
+                    writeJoin (d, pieces[i].end + delta, engine.getTapeLength(), out.data(), outs[i].under.data());
+                }
+            }
+        }
+
+        // the pieces replace whatever pieces they land on (trimming or splitting them)
+        auto& list = engine.takes[(size_t) t];
         if (! copy)
-            std::fill (d + take.start, d + take.end, 0.0f);
-
-        // Over blank tape the take moves exactly. Where it lands on other audio, that audio and the
-        // take crossfade at each edge (like a drop), so the cut into the old material doesn't click.
-        auto hasSound = [d, this] (int64_t from, int64_t to)
-        {
-            for (auto i = std::max<int64_t> (0, from); i < std::min (engine.getTapeLength(), to); ++i)
-                if (d[i] != 0.0f)
-                    return true;
-            return false;
-        };
-        const bool joinIn = hasSound (newStart - h, newStart + h);
-        const bool joinOut = hasSound (newEnd - h, newEnd + h);
-        const auto before = grab (track, c, newStart - h, newStart + h);
-        const auto after = grab (track, c, newEnd - h, newEnd + h);
-        put (track, c, newStart, audio);
-        if (joinIn)
-        {
-            std::vector<float> in (2 * h, 0.0f);   // silence, then the take's first samples
-            std::copy (audio.begin(), audio.begin() + std::min<int64_t> (h, len), in.begin() + h);
-            writeJoin (d, newStart, engine.getTapeLength(), before.data(), in.data());
-        }
-        if (joinOut)
-        {
-            std::vector<float> out (2 * h, 0.0f);   // the take's last samples, then silence
-            const auto n = std::min<int64_t> (h, len);
-            std::copy (audio.end() - n, audio.end(), out.begin() + (h - n));
-            writeJoin (d, newEnd, engine.getTapeLength(), out.data(), after.data());
-        }
+            for (auto& p : pieces)
+                list.erase (std::remove (list.begin(), list.end(), TapeEngine::Take { p.start, p.end }), list.end());
+        for (auto& p : pieces)
+            TapeEngine::removeRange (list, p.start + delta, p.end + delta);
+        for (auto& p : pieces)
+            insertTake (list, { p.start + delta, p.end + delta });
+        markChanged (t, pieces.back().end + delta + h - 1);
     }
+    finishEdit (true);
+    return true;
+}
 
-    // the take replaces whatever takes it lands on (trimming or splitting them)
-    if (! copy)
-        list.erase (list.begin() + takeIndex);
-    TapeEngine::removeRange (list, newStart, newEnd);
-    insertTake (list, { newStart, newEnd });
-    markChanged (track, newEnd + h - 1);
+bool TapeEditing::remove (const std::vector<Piece>& pieces)
+{
+    if (! ready() || pieces.empty())
+        return false;
+    for (auto& p : pieces)
+        if (! exists (p))
+            return false;
+    beginEdit (pieces.size() == 1 ? "Delete" : "Delete Pieces");
+    // touching pieces go as one stretch, so no crossfade is left between them
+    auto sorted = pieces;
+    std::sort (sorted.begin(), sorted.end(), [] (const Piece& a, const Piece& b)
+               { return a.track != b.track ? a.track < b.track : a.start < b.start; });
+    for (size_t i = 0; i < sorted.size();)
+    {
+        auto r = Range { sorted[i].start, sorted[i].end };
+        size_t j = i + 1;
+        while (j < sorted.size() && sorted[j].track == sorted[i].track && sorted[j].start == r.end)
+            r.end = sorted[j++].end;
+        blank (sorted[i].track, r);
+        i = j;
+    }
     finishEdit (true);
     return true;
 }

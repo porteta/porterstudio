@@ -12,7 +12,7 @@ namespace
 
 TapeRack::TapeRack()
 {
-    title.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    title.setFont (Porta::legend (Porta::sectionSize + 1.0f));
     addAndMakeVisible (title);
 
     newButton.onClick = [this] { if (onNew) onNew(); };

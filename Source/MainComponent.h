@@ -143,7 +143,7 @@ private:
 
     juce::Label number, name;
     juce::ComboBox input;
-    juce::TextButton format { "MONO" }, arm { "REC" }, mute { "M" }, solo { "S" }, erase { "Erase" };
+    juce::TextButton format { "MONO" }, arm { "REC" }, mute { "M" }, solo { "S" }, erase { "ERASE" };
     juce::StringArray inputNames;
     ChannelKnob pan;
     juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
@@ -410,7 +410,7 @@ private:
     juce::Label keepLabel { {}, "KEEP" };
     void applyLook();
     void stepLook (int delta);        // Cmd-[ / Cmd-]
-    void setLookByOrder (int index);  // Cmd-1..4
+    void setLookByOrder (int index);  // Cmd-1..9
     SnapMode snap = SnapMode::hits;   // shown and changed in the LOOP window; saved as "loopSnap"
     SnapMode snapMode() const   { return snap; }
     void setSnap (SnapMode);
