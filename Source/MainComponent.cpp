@@ -107,8 +107,8 @@ void VuMeter::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xff1c1917));
     g.fillRoundedRectangle (r, 4.0f);
     const auto face = r.reduced (3.0f);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff6ead0), face.getCentreX(), face.getBottom(),
-                                             juce::Colour (0xffd9c89c), face.getCentreX(), face.getY() - face.getHeight() * 0.3f, true));
+    g.setGradientFill (juce::ColourGradient (Porta::ui.vuFace, face.getCentreX(), face.getBottom(),
+                                             Porta::ui.vuFaceEdge, face.getCentreX(), face.getY() - face.getHeight() * 0.3f, true));
     g.fillRoundedRectangle (face, 2.5f);
 
     juce::Graphics::ScopedSaveState clip (g);
@@ -389,7 +389,7 @@ MasterStrip::MasterStrip (TapeEngine& e) : engine (e)
 void MasterStrip::restyle()
 {
     fader.setColour (juce::Slider::thumbColourId, Porta::ui.capMaster);
-    const bool needles = Porta::look == Porta::Look::walnut;
+    const bool needles = Porta::ui.needles;
     vuLeft.setVisible (needles);
     vuRight.setVisible (needles);
     meter.setVisible (! needles);
@@ -1342,7 +1342,7 @@ void TapeTimeline::paint (juce::Graphics& g)
 
     // playhead: line with a triangle on top, red while recording
     const float x = sampleToX (std::min (position, viewEnd));
-    g.setColour (recording ? Porta::ledRed : Porta::ui.capCream);
+    g.setColour (recording ? Porta::ledRed : Porta::ui.playhead);
     g.fillRect (x - 1.0f, bar.getY() - 1.0f, 2.0f, bar.getHeight() + 2.0f);
     juce::Path head;
     head.addTriangle (x - 4.5f, bar.getY() - 4.0f, x + 4.5f, bar.getY() - 4.0f, x, bar.getY() + 1.0f);
@@ -1729,15 +1729,15 @@ void InputCorrections::paint (juce::Graphics& g)
 
 void ChannelStrip::restyle()
 {
-    name.setColour (juce::Label::textWhenEditingColourId, Porta::ui.keyText);
-    name.setColour (juce::Label::backgroundWhenEditingColourId, Porta::ui.capCream);
+    name.setColour (juce::Label::textWhenEditingColourId, Porta::ui.labelInk);
+    name.setColour (juce::Label::backgroundWhenEditingColourId, Porta::ui.labelPaper);
     name.setColour (juce::Label::outlineWhenEditingColourId, Porta::ui.accent);
     format.setColour (juce::TextButton::buttonOnColourId, Porta::ui.keyOn);
     gain.setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobGain);
     eq.setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobEq);
     comp.setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobComp);
     pan.setColour (juce::Slider::rotarySliderFillColourId, Porta::ui.knobPan);
-    const bool needles = Porta::look == Porta::Look::walnut;
+    const bool needles = Porta::ui.needles;
     vu.setVisible (needles);
     meter.setVisible (! needles);
     number.setVisible (! needles);
@@ -2313,7 +2313,7 @@ void MainComponent::showSettings()
             auto top = r.removeFromTop (topH).reduced (16, 10);
             auto row = top.removeFromTop (32);
             lookLabel.setBounds (row.removeFromLeft (50));
-            look.setBounds (row.removeFromLeft (170).reduced (0, 2));
+            look.setBounds (row.removeFromLeft (230).reduced (0, 2));
             row.removeFromLeft (24);
             monitor.setBounds (row);
             top.removeFromTop (8);
@@ -2336,10 +2336,13 @@ void MainComponent::showSettings()
     auto* content = new Content();
 
     content->lookLabel.setFont (juce::FontOptions (14.0f));
-    content->look.addItem ("Slate blue", 1 + (int) Porta::Look::slate);
-    content->look.addItem ("Walnut brown", 1 + (int) Porta::Look::walnut);
-    content->look.setSelectedId (juce::jlimit (1, 2, settingsFile->getIntValue ("look", 1)), juce::dontSendNotification);
+    content->look.addItem ("Slate (teal 4-track)", 1 + (int) Porta::Look::slate);
+    content->look.addItem ("Stone (grey 4-track)", 1 + (int) Porta::Look::stone);
+    content->look.addItem ("Charcoal (black 6-channel)", 1 + (int) Porta::Look::charcoal);
+    content->look.addItem ("Walnut (brown 8-track)", 1 + (int) Porta::Look::walnut);
+    content->look.setSelectedId (juce::jlimit (1, 4, settingsFile->getIntValue ("look", 1)), juce::dontSendNotification);
     content->look.setTooltip ("The panel's colours");
+    content->look.setComponentID ("look");
     content->look.onChange = [this, content]
     {
         settingsFile->setValue ("look", content->look.getSelectedId());
@@ -2376,7 +2379,7 @@ void MainComponent::showSettings()
                                 (juce::Component*) &calibrationState,
                                 (juce::Component*) content->selector.get(), (juce::Component*) content->corrections.get() })
         content->addAndMakeVisible (c);
-    content->setSize (590, Content::topH + 420 + 300);
+    content->setSize (640, Content::topH + 420 + 300);
 
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (content);
@@ -2443,6 +2446,8 @@ void MainComponent::showShortcuts()
             { "V", "flip the tape over" },
             { "E", "open the tape editor" },
             { "Cmd-S", "save the tape now" },
+            { "Cmd-[  Cmd-]", "previous / next panel look" },
+            { "Cmd-1 to 4", "Slate / Stone / Charcoal / Walnut" },
             { "Cmd-/", "these shortcuts" } } },
         { "TAPE EDITOR", {
             { "Space", "play / stop" },
@@ -2639,6 +2644,21 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     }
     if (c == 'r' || c == 'R')                    { engine.toggleRecord(); return true; }
     if (key == juce::KeyPress::homeKey || c == 'z') { engine.returnToZero(); return true; }
+    // panel looks: Cmd-[ / Cmd-] step through them, Cmd-1..4 pick one (in the Settings menu's order)
+    if (key.getModifiers().isCommandDown())
+    {
+        const int code = key.getKeyCode();
+        if (code == ']' || code == '[' || c == ']' || c == '[')
+        {
+            stepLook (code == ']' || c == ']' ? 1 : -1);
+            return true;
+        }
+        if (code >= '1' && code <= '4')
+        {
+            setLookByOrder (code - '1');
+            return true;
+        }
+    }
     if (c == '[')                                { engine.rewind(); return true; }
     if (c == ']')                                { engine.fastForward(); return true; }
     if (key == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0))
@@ -2932,9 +2952,38 @@ void MainComponent::showTapeEditor()
     editorWindow->show();
 }
 
+// the looks in the order the Settings menu lists them
+static constexpr Porta::Look lookOrder[] = { Porta::Look::slate, Porta::Look::stone, Porta::Look::charcoal, Porta::Look::walnut };
+
+void MainComponent::setLookByOrder (int index)
+{
+    const auto l = lookOrder[(size_t) juce::jlimit (0, 3, index)];
+    settingsFile->setValue ("look", 1 + (int) l);
+    applyLook();
+    for (int i = juce::TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)   // an open Settings dialog follows
+        if (auto* dw = dynamic_cast<juce::DialogWindow*> (juce::TopLevelWindow::getTopLevelWindow (i)))
+        {
+            dw->setBackgroundColour (Porta::ui.body);
+            dw->sendLookAndFeelChange();
+            if (auto* box = dynamic_cast<juce::ComboBox*> (dw->getContentComponent() != nullptr
+                                                               ? dw->getContentComponent()->findChildWithID ("look") : nullptr))
+                box->setSelectedId (1 + (int) l, juce::dontSendNotification);
+        }
+}
+
+void MainComponent::stepLook (int delta)
+{
+    int at = 0;
+    for (int i = 0; i < 4; ++i)
+        if (lookOrder[i] == Porta::look)
+            at = i;
+    setLookByOrder ((at + delta + 4) % 4);
+}
+
 void MainComponent::applyLook()
 {
-    Porta::setLook (settingsFile->getIntValue ("look", 1) == 1 + (int) Porta::Look::walnut ? Porta::Look::walnut : Porta::Look::slate);
+    Porta::setLook ((Porta::Look) (juce::jlimit (1, 4, settingsFile->getIntValue ("look", 1)) - 1));
+    panelSurface = {};   // redrawn for the new finish
     if (auto* laf = dynamic_cast<PortaLookAndFeel*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
         laf->applyPalette();
 
@@ -2957,17 +3006,100 @@ void MainComponent::applyLook()
     sendLookAndFeelChange();   // repaints everything, and refreshes colours the look-and-feel hands out
 }
 
+void MainComponent::drawPanelSurface()
+{
+    const int w = getWidth(), h = getHeight();
+    if (w <= 0 || h <= 0)
+        return;
+    constexpr int scale = 2;   // drawn at retina resolution so hairlines and grain stay crisp
+    panelSurface = juce::Image (juce::Image::RGB, w * scale, h * scale, false);
+    juce::Graphics g (panelSurface);
+    g.addTransform (juce::AffineTransform::scale ((float) scale));
+    const auto& p = Porta::ui;
+    juce::Random rng (1987);   // the same texture every time
+
+    // the body, with a faint sheen falling off towards the front edge
+    g.setGradientFill (juce::ColourGradient (p.body.brighter (0.05f), 0.0f, 0.0f, p.body.darker (0.06f), 0.0f, (float) h, false));
+    g.fillAll();
+
+    switch (p.finish)
+    {
+        case Porta::Finish::brushed:
+        {
+            // brushed aluminium under black paint: fine horizontal hairlines of varying brightness
+            for (float y = 0.0f; y < (float) h; y += 0.5f)
+            {
+                const float v = rng.nextFloat();
+                if (v < 0.55f)
+                    continue;
+                g.setColour ((v > 0.8f ? juce::Colours::white : juce::Colours::black).withAlpha (0.02f + 0.03f * rng.nextFloat()));
+                const float x0 = rng.nextFloat() * (float) w * 0.3f;
+                g.fillRect (x0, y, (float) w * (0.5f + rng.nextFloat() * 0.6f), 0.5f);
+            }
+            break;
+        }
+        case Porta::Finish::matte:
+        {
+            // textured plastic: a fine, even speckle
+            const int dots = w * h / 6;
+            for (int i = 0; i < dots; ++i)
+            {
+                const bool light = rng.nextBool();
+                g.setColour ((light ? juce::Colours::white : juce::Colours::black).withAlpha (0.035f + 0.03f * rng.nextFloat()));
+                g.fillRect (rng.nextFloat() * (float) w, rng.nextFloat() * (float) h, 0.5f, 0.5f);
+            }
+            break;
+        }
+        case Porta::Finish::console:
+        {
+            // a rosewood cheek down the right-hand side, like the console's end panels
+            auto cheek = juce::Rectangle<float> ((float) w - 10.0f, 0.0f, 10.0f, (float) h);
+            const juce::Colour wood (0xff4a1d16);
+            g.setGradientFill (juce::ColourGradient (wood.brighter (0.25f), cheek.getX(), 0.0f, wood.darker (0.35f), cheek.getRight(), 0.0f, false));
+            g.fillRect (cheek);
+            for (int i = 0; i < 26; ++i)   // grain: long, slightly wandering streaks
+            {
+                juce::Path grain;
+                float x = cheek.getX() + rng.nextFloat() * cheek.getWidth();
+                grain.startNewSubPath (x, 0.0f);
+                for (float y = 40.0f; y < (float) h + 40.0f; y += 40.0f)
+                {
+                    x = juce::jlimit (cheek.getX(), cheek.getRight(), x + (rng.nextFloat() - 0.5f) * 1.2f);
+                    grain.lineTo (x, y);
+                }
+                g.setColour ((rng.nextBool() ? wood.darker (0.6f) : wood.brighter (0.5f)).withAlpha (0.25f + 0.25f * rng.nextFloat()));
+                g.strokePath (grain, juce::PathStrokeType (0.3f + rng.nextFloat() * 0.6f));
+            }
+            g.setColour (juce::Colours::black.withAlpha (0.5f));   // where the panel meets the wood
+            g.fillRect (cheek.getX() - 1.0f, 0.0f, 1.0f, (float) h);
+            g.setColour (juce::Colours::white.withAlpha (0.12f));
+            g.fillRect (cheek.getX(), 0.0f, 0.5f, (float) h);
+            break;
+        }
+        case Porta::Finish::plastic:
+            break;
+    }
+}
+
 void MainComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (Porta::ui.body);
+    if (panelSurface.isNull() || panelSurface.getWidth() != getWidth() * 2 || panelSurface.getHeight() != getHeight() * 2)
+        drawPanelSurface();
+    if (panelSurface.isValid())
+        g.drawImage (panelSurface, getLocalBounds().toFloat());
+    else
+        g.fillAll (Porta::ui.body);
 
     // Slightly recessed bands behind the display/pitch area and the transport, like the panel's sections.
+    // (they stop short of the wood cheek on the console finish)
+    const int cheek = Porta::ui.finish == Porta::Finish::console ? 11 : 0;
+    const auto top = topBand.withTrimmedRight (cheek), bottomB = bottomBand.withTrimmedRight (cheek);
     g.setColour (Porta::ui.bodyDark.withAlpha (0.55f));
-    g.fillRect (topBand);
-    g.fillRect (bottomBand);
+    g.fillRect (top);
+    g.fillRect (bottomB);
     g.setColour (Porta::ui.bodyLight.withAlpha (0.6f));
-    g.fillRect (topBand.getX(), topBand.getBottom(), topBand.getWidth(), 1);
-    g.fillRect (bottomBand.getX(), bottomBand.getY(), bottomBand.getWidth(), 1);
+    g.fillRect (top.getX(), top.getBottom(), top.getWidth(), 1);
+    g.fillRect (bottomB.getX(), bottomB.getY(), bottomB.getWidth(), 1);
 
     // TRANSPORT and LOOP panels, each a recessed box with a printed title
     for (auto [panel, name] : { std::pair { transportPanel, "TRANSPORT" }, std::pair { loopPanel, "LOOP" } })

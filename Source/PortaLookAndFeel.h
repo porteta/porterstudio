@@ -2,45 +2,107 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// Two panel looks. Slate: sampled from a 424 MKIII (slate-blue body, colour-coded knob caps, cream fader
-// caps with a red index line, warm light-grey keys, red display). Walnut: a late-80s 8-track console
-// (dark brown-grey panel, orange / yellow / blue / cream caps, beige faders, red master, green display).
+// Four panel looks, each modelled on a different cassette multitrack so you can tell them apart:
+//   Slate:    a mid-90s 4-track: teal-blue plastic, pink / periwinkle / purple / teal caps, white
+//             fader caps with a red line, light-grey keys, orange fluorescent display, bar meters.
+//   Walnut:   a late-80s 8-track console: dark chocolate panel, rosewood cheek, red / orange /
+//             blue / green / cream caps, cream faders, red master, green display, needle VUs.
+//   Charcoal: a mid-80s 6-channel desk: near-black brushed panel, black skirts with red / orange /
+//             blue / green caps, black fader caps, black keys, red LED counter, warm-lit needle VUs.
+//   Stone:    an early-90s 4-track: warm grey matte plastic with black print, all-grey knobs,
+//             dark grey fader caps, grey keys, blue-green fluorescent display, bar meters.
 // Everything themeable reads Porta::ui at paint time; MainComponent swaps it and restyles.
 namespace Porta
 {
+    enum class Finish { plastic, matte, console, brushed };   // the panel surface MainComponent draws
+
     struct Palette
     {
         juce::Colour body, bodyDark, bodyLight, text, textDim;
         juce::Colour knobGain, knobEq, knobComp, knobPan, knobClick, accent;   // accent: KEEP knob, loop handles, markers
         juce::Colour keyOn;                      // latched keys (STEREO)
-        juce::Colour skirt, skirtRib;            // knob bodies
-        juce::Colour capCream, capLine, capMaster;
+        juce::Colour skirt, skirtRib, pointer;   // knob bodies and their index line
+        juce::Colour capCream, capLine, capMaster;   // fader caps (capCream: the channel caps)
         juce::Colour key, keyText, slot;
         juce::Colour displayBg, display, displayDim;   // counter, tempo, loop window
+        juce::Colour labelPaper, labelInk, playhead;   // cassette labels in the rack; the TAPE bar's head
+        juce::Colour vuFace, vuFaceEdge;               // needle meter faces, lit from behind
+        bool needles = false;                          // needle VUs rather than bar meters
+        Finish finish = Finish::plastic;
     };
 
     inline const Palette slate {
-        juce::Colour (0xff5b6874u), juce::Colour (0xff444f59u), juce::Colour (0xff6e7b87u), juce::Colour (0xffeef1f3u), juce::Colour (0xffc0c8cfu),
-        juce::Colour (0xffdc5d5bu), juce::Colour (0xff8ba7cdu), juce::Colour (0xff75afcbu), juce::Colour (0xff8a8e90u), juce::Colour (0xff79c4b1u), juce::Colour (0xfff49e58u),
-        juce::Colour (0xff8ba7cdu),
-        juce::Colour (0xff353b41u), juce::Colour (0xff262a2eu),
-        juce::Colour (0xffe7e0d9u), juce::Colour (0xffd8402eu), juce::Colour (0xffe7e0d9u),
-        juce::Colour (0xffd7cdc2u), juce::Colour (0xff2b2f33u), juce::Colour (0xff171717u),
-        juce::Colour (0xff160505u), juce::Colour (0xffff3b2fu), juce::Colour (0xff3d0d0au) };
+        .body = juce::Colour (0xff4b6a7au), .bodyDark = juce::Colour (0xff38515eu), .bodyLight = juce::Colour (0xff62808fu),
+        .text = juce::Colour (0xffeef3f5u), .textDim = juce::Colour (0xffbccbd3u),
+        .knobGain = juce::Colour (0xffe2546au), .knobEq = juce::Colour (0xff7d9bd8u), .knobComp = juce::Colour (0xff9282cfu),
+        .knobPan = juce::Colour (0xff93a3adu), .knobClick = juce::Colour (0xff3fb7b0u), .accent = juce::Colour (0xfff2a04au),
+        .keyOn = juce::Colour (0xff7d9bd8u),
+        .skirt = juce::Colour (0xff34474fu), .skirtRib = juce::Colour (0xff243238u), .pointer = juce::Colour (0xfff2f5f6u),
+        .capCream = juce::Colour (0xffeceae6u), .capLine = juce::Colour (0xffd23f30u), .capMaster = juce::Colour (0xffeceae6u),
+        .key = juce::Colour (0xffd9dddeu), .keyText = juce::Colour (0xff27333au), .slot = juce::Colour (0xff141b1fu),
+        .displayBg = juce::Colour (0xff160b04u), .display = juce::Colour (0xffff9a30u), .displayDim = juce::Colour (0xff3d2008u),
+        .labelPaper = juce::Colour (0xffeeebe4u), .labelInk = juce::Colour (0xff23303au), .playhead = juce::Colour (0xfff4ead8u),
+        .vuFace = juce::Colour (0xfff6ead0u), .vuFaceEdge = juce::Colour (0xffd9c89cu),
+        .needles = false, .finish = Finish::plastic };
 
     inline const Palette walnut {
-        juce::Colour (0xff4a4440u), juce::Colour (0xff36312du), juce::Colour (0xff615953u), juce::Colour (0xfff2ede2u), juce::Colour (0xffc9c0b1u),
-        juce::Colour (0xffdd5a2eu), juce::Colour (0xffe2a62cu), juce::Colour (0xff3f8ed4u), juce::Colour (0xffd8cfb4u), juce::Colour (0xff42a862u), juce::Colour (0xffee8c2cu),
-        juce::Colour (0xffd9a443u),
-        juce::Colour (0xff201d1bu), juce::Colour (0xff100e0du),
-        juce::Colour (0xffd9ceb0u), juce::Colour (0xff3a322bu), juce::Colour (0xffd8432fu),
-        juce::Colour (0xffddd4bbu), juce::Colour (0xff2b2622u), juce::Colour (0xff121010u),
-        juce::Colour (0xff03130au), juce::Colour (0xff3cf57cu), juce::Colour (0xff0a3218u) };
+        .body = juce::Colour (0xff3b312cu), .bodyDark = juce::Colour (0xff281f1bu), .bodyLight = juce::Colour (0xff554842u),
+        .text = juce::Colour (0xfff1ebdfu), .textDim = juce::Colour (0xffc4b9a8u),
+        .knobGain = juce::Colour (0xffd8452du), .knobEq = juce::Colour (0xffea8b2au), .knobComp = juce::Colour (0xff3d8fd6u),
+        .knobPan = juce::Colour (0xffe6dfccu), .knobClick = juce::Colour (0xff3ba656u), .accent = juce::Colour (0xffee8c2cu),
+        .keyOn = juce::Colour (0xffd9a443u),
+        .skirt = juce::Colour (0xff1f1916u), .skirtRib = juce::Colour (0xff0e0b0au), .pointer = juce::Colour (0xfff1ebdfu),
+        .capCream = juce::Colour (0xffe2d6b4u), .capLine = juce::Colour (0xff3a322bu), .capMaster = juce::Colour (0xffd3302au),
+        .key = juce::Colour (0xffe3dac2u), .keyText = juce::Colour (0xff2b2622u), .slot = juce::Colour (0xff100c0au),
+        .displayBg = juce::Colour (0xff03130au), .display = juce::Colour (0xff3cf57cu), .displayDim = juce::Colour (0xff0a3218u),
+        .labelPaper = juce::Colour (0xffe9e1cbu), .labelInk = juce::Colour (0xff2b2622u), .playhead = juce::Colour (0xffe9e1cbu),
+        .vuFace = juce::Colour (0xfff4f1e8u), .vuFaceEdge = juce::Colour (0xffd5d0c2u),
+        .needles = true, .finish = Finish::console };
 
-    enum class Look { slate, walnut };
+    inline const Palette charcoal {
+        .body = juce::Colour (0xff242527u), .bodyDark = juce::Colour (0xff141516u), .bodyLight = juce::Colour (0xff3c3d41u),
+        .text = juce::Colour (0xffefefebu), .textDim = juce::Colour (0xffa9a9a4u),
+        .knobGain = juce::Colour (0xffd93b2bu), .knobEq = juce::Colour (0xffec8a2bu), .knobComp = juce::Colour (0xff3a66c9u),
+        .knobPan = juce::Colour (0xffdcd5c2u), .knobClick = juce::Colour (0xff3a9f4du), .accent = juce::Colour (0xffe8603au),
+        .keyOn = juce::Colour (0xffe8603au),
+        .skirt = juce::Colour (0xff111112u), .skirtRib = juce::Colour (0xff000000u), .pointer = juce::Colour (0xfff4f4f0u),
+        .capCream = juce::Colour (0xff2c2c2fu), .capLine = juce::Colour (0xfff2f2eeu), .capMaster = juce::Colour (0xff9c3128u),
+        .key = juce::Colour (0xff313134u), .keyText = juce::Colour (0xfff0f0ecu), .slot = juce::Colour (0xff050505u),
+        .displayBg = juce::Colour (0xff140303u), .display = juce::Colour (0xffff3326u), .displayDim = juce::Colour (0xff3a0b08u),
+        .labelPaper = juce::Colour (0xffeeebe2u), .labelInk = juce::Colour (0xff1d1d1fu), .playhead = juce::Colour (0xfff0efe9u),
+        .vuFace = juce::Colour (0xfff5dfa2u), .vuFaceEdge = juce::Colour (0xffd7ad5eu),
+        .needles = true, .finish = Finish::brushed };
+
+    inline const Palette stone {
+        .body = juce::Colour (0xff9d9993u), .bodyDark = juce::Colour (0xff86827cu), .bodyLight = juce::Colour (0xffb5b1abu),
+        .text = juce::Colour (0xff22211fu), .textDim = juce::Colour (0xff45423eu),
+        .knobGain = juce::Colour (0xff5a5753u), .knobEq = juce::Colour (0xff5a5753u), .knobComp = juce::Colour (0xff5a5753u),
+        .knobPan = juce::Colour (0xff5a5753u), .knobClick = juce::Colour (0xff5a5753u), .accent = juce::Colour (0xffe2652bu),
+        .keyOn = juce::Colour (0xffe2652bu),
+        .skirt = juce::Colour (0xff7b7772u), .skirtRib = juce::Colour (0xff64605bu), .pointer = juce::Colour (0xfff2f0ecu),
+        .capCream = juce::Colour (0xff4b4845u), .capLine = juce::Colour (0xffeeece8u), .capMaster = juce::Colour (0xff4b4845u),
+        .key = juce::Colour (0xffbdb9b3u), .keyText = juce::Colour (0xff22211fu), .slot = juce::Colour (0xff2a2826u),
+        .displayBg = juce::Colour (0xff031210u), .display = juce::Colour (0xff4ff2d0u), .displayDim = juce::Colour (0xff0b3029u),
+        .labelPaper = juce::Colour (0xfff0eee8u), .labelInk = juce::Colour (0xff22211fu), .playhead = juce::Colour (0xfff0eee8u),
+        .vuFace = juce::Colour (0xfff6ead0u), .vuFaceEdge = juce::Colour (0xffd9c89cu),
+        .needles = false, .finish = Finish::matte };
+
+    // ids are saved in the settings ("look"): keep them stable
+    enum class Look { slate, walnut, charcoal, stone };
     inline Palette ui = slate;
     inline Look look = Look::slate;
-    inline void setLook (Look l) { look = l; ui = l == Look::walnut ? walnut : slate; }
+    inline const Palette& paletteFor (Look l)
+    {
+        switch (l)
+        {
+            case Look::walnut:   return walnut;
+            case Look::charcoal: return charcoal;
+            case Look::stone:    return stone;
+            case Look::slate:    break;
+        }
+        return slate;
+    }
+    inline void setLook (Look l) { look = l; ui = paletteFor (l); }
 
     // not themed: meters and lamps
     const juce::Colour vfdRed { 0xffff3b2f };
@@ -154,8 +216,8 @@ public:
                                                  capColour.darker (0.25f), cap.getRight(), cap.getBottom(), false));
         g.fillEllipse (cap);
 
-        // white pointer across the skirt
-        g.setColour (Porta::ui.text);
+        // index line across the skirt
+        g.setColour (Porta::ui.pointer);
         g.drawLine (juce::Line<float> (c.getPointOnCircumference (capR * 0.9f, angle),
                                        c.getPointOnCircumference (radius - 1.0f, angle)), 2.0f);
     }
@@ -190,7 +252,7 @@ public:
         g.setColour (Porta::ui.slot);
         g.fillRoundedRectangle (slotRect, 2.0f);
 
-        // cream cap with red index line
+        // fader cap with its index line
         auto capRect = vertical
             ? juce::Rectangle<float> (juce::jmin (area.getWidth() - 4.0f, 30.0f), 34.0f).withCentre ({ area.getCentreX(), sliderPos })
             : juce::Rectangle<float> (18.0f, juce::jmin (area.getHeight() - 2.0f, 26.0f)).withCentre ({ sliderPos, area.getCentreY() });

@@ -388,6 +388,8 @@ private:
     std::unique_ptr<TapeEditorWindow> editorWindow;
     void showTapeEditor();
     juce::Rectangle<int> transportPanel, loopPanel, topBand, bottomBand;
+    juce::Image panelSurface;   // the panel's finish (brushed, matte, wood cheek...), drawn once per size and look
+    void drawPanelSurface();
 
     SegmentCounter counter;
     juce::Label status, pitchLabel { {}, "PITCH" }, tapeLabel { {}, "TAPE" }, latencyLabel, calibrationState;
@@ -407,6 +409,8 @@ private:
     juce::Slider keepKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Label keepLabel { {}, "KEEP" };
     void applyLook();
+    void stepLook (int delta);        // Cmd-[ / Cmd-]
+    void setLookByOrder (int index);  // Cmd-1..4
     SnapMode snap = SnapMode::hits;   // shown and changed in the LOOP window; saved as "loopSnap"
     SnapMode snapMode() const   { return snap; }
     void setSnap (SnapMode);

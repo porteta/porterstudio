@@ -109,19 +109,19 @@ void TapeRack::paintListBoxItem (int row, juce::Graphics& g, int width, int heig
     if (upsideDown)
         g.addTransform (juce::AffineTransform::rotation (juce::MathConstants<float>::pi, label.getCentreX(), label.getCentreY()));
 
-    g.setColour (Porta::ui.capCream);
+    g.setColour (Porta::ui.labelPaper);
     g.fillRoundedRectangle (label, 2.0f);
     // the red stripe along the bottom of a cassette label
-    g.setColour (Porta::ui.capLine.withAlpha (0.8f));
+    g.setColour (juce::Colour (0xffd23f30).withAlpha (0.8f));
     g.fillRect (label.removeFromBottom (7.0f).removeFromTop (3.0f));
 
     auto text = label.reduced (7.0f, 1.0f);
-    g.setColour (Porta::ui.keyText);
+    g.setColour (Porta::ui.labelInk);
     g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
     auto nameText = tape.name + (isLoaded && loadedDirty ? "  *" : "");
     g.drawFittedText (nameText, text.removeFromTop (20.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
 
-    g.setColour (Porta::ui.keyText.withAlpha (0.65f));
+    g.setColour (Porta::ui.labelInk.withAlpha (0.65f));
     g.setFont (juce::FontOptions (11.5f));
     const auto details = formatLength (tape.lengthSeconds) + "   "
                        + tape.modified.formatted ("%b %d, %Y");

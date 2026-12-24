@@ -8,6 +8,8 @@ namespace
     const juce::Colour takeBlue   { 0xff4aa3ff };
     const juce::Colour laneBg     { 0xff17191b };
     const juce::Colour laneBgSel  { 0xff23272b };
+    const juce::Colour laneText    { 0xffeef0f2 };   // the lanes are always dark, whatever the panel
+    const juce::Colour laneTextDim { 0xffa3a9b0 };
 }
 
 //==============================================================================
@@ -117,7 +119,7 @@ void TakeLanes::paint (juce::Graphics& g)
                 const float x = sampleToX (s);
                 g.setColour (juce::Colours::white.withAlpha (0.07f));
                 g.fillRect (x, (float) ruler, 1.0f, (float) (getHeight() - ruler));
-                g.setColour (Porta::ui.textDim.withAlpha (0.8f));
+                g.setColour (laneTextDim.withAlpha (0.8f));
                 g.drawText (juce::String (b + 1), juce::Rectangle<float> (x + 3.0f, 2.0f, 40.0f, (float) ruler - 4.0f),
                             juce::Justification::centredLeft);
             }
@@ -136,7 +138,7 @@ void TakeLanes::paint (juce::Graphics& g)
                 const float x = sampleToX (s);
                 g.setColour (juce::Colours::white.withAlpha (0.07f));
                 g.fillRect (x, (float) ruler, 1.0f, (float) (getHeight() - ruler));
-                g.setColour (Porta::ui.textDim.withAlpha (0.8f));
+                g.setColour (laneTextDim.withAlpha (0.8f));
                 const int total = (int) (k * every);
                 g.drawText (juce::String (total / 60) + ":" + juce::String (total % 60).paddedLeft ('0', 2),
                             juce::Rectangle<float> (x + 3.0f, 2.0f, 50.0f, (float) ruler - 4.0f), juce::Justification::centredLeft);
@@ -238,7 +240,7 @@ void TakeLanes::paint (juce::Graphics& g)
             g.setColour (takeOrange);
             g.fillRect (2.0f, r.getY() + 4.0f, 3.0f, r.getHeight() - 8.0f);
         }
-        g.setColour (t == selected || all ? Porta::ui.text : Porta::ui.textDim);
+        g.setColour (t == selected || all ? laneText : laneTextDim);
         g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
         g.drawText (juce::String (t + 1), r.withHeight (r.getHeight() * 0.52f), juce::Justification::bottomLeft);
         g.setFont (juce::FontOptions (10.5f));
