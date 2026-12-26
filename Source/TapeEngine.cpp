@@ -838,7 +838,116 @@ juce::Result TapeEngine::exportStems (const juce::File& folder, bool applyVarisp
         ++written;
     }
 
-    return written > 0 ? juce::Result::ok() : juce::Result::fail ("Nothing has been recorded yet.");
+    if (written == 0)
+        return juce::Result::fail ("Nothing has been recorded yet.");
+
+    // The master: the whole mix as it sounds now, whatever the stem tap, the same length as the stems.
+    {
+        const auto mix = snapshotMix (applyVarispeed);
+        auto file = folder.getChildFile ("PorterStudio " + stamp + " - Master.wav");
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        if (static_cast<juce::FileOutputStream*> (stream.get())->failedToOpen())
+            return juce::Result::fail ("Couldn't write " + file.getFullPathName());
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (tapeRate)
+                                                       .withNumChannels (2)
+                                                       .withBitsPerSample (24));
+        if (writer == nullptr)
+            return juce::Result::fail ("Couldn't create a WAV writer.");
+        if (auto r = renderMix (mix, *writer); r.failed())
+            return r;
+    }
+
+    return juce::Result::ok();
+}
+
+//==============================================================================
+// The master mix
+
+TapeEngine::MixSnapshot TapeEngine::snapshotMix (bool applyVarispeed) const
+{
+    MixSnapshot mix;
+    mix.speed = applyVarispeed ? 1.0 + varispeed.load() : 1.0;
+    mix.length = (int64_t) ((double) highWater.load() / mix.speed);
+    mix.master = masterLevel.load();
+
+    bool anySolo = false;
+    for (const auto& tr : tracks)
+        anySolo = anySolo || tr.soloed.load();
+
+    juce::String fp;
+    fp << "len " << mix.length << " speed " << juce::String (mix.speed, 6) << " master " << juce::String (mix.master, 5);
+    for (int t = 0; t < numTracks; ++t)
+    {
+        const auto& tr = tracks[(size_t) t];
+        const bool audible = anySolo ? tr.soloed.load() : ! tr.muted.load();
+        if (! trackHasAudio (t) || ! audible)
+            continue;
+
+        MixSnapshot::Track m;
+        m.index = t;
+        m.stereo = tr.stereo.load();
+        m.level = tr.level.load();
+        panGains (tr.pan.load(), m.stereo, m.gainL, m.gainR);
+        m.settings = tr.settings();
+        mix.tracks.push_back (m);
+
+        const auto& s = m.settings;
+        fp << " | " << t << " st " << (int) m.stereo
+           << " lv " << juce::String (m.level, 5) << " pan " << juce::String (tr.pan.load(), 5)
+           << " g " << juce::String (s.gainDb, 3) << " t " << juce::String (s.tone, 4) << " p " << s.tonePivot
+           << " lc " << (int) s.loCut << " c " << juce::String (s.comp, 4);
+        if (s.comp > 0.0f)
+            fp << " cr " << juce::String (s.compRefDb, 2) << " cm " << juce::String (s.compMakeupDb, 2);
+    }
+    mix.fingerprint = fp;
+    return mix;
+}
+
+juce::Result TapeEngine::renderMix (const MixSnapshot& mix, juce::AudioFormatWriter& writer, const std::atomic<bool>* abort) const
+{
+    constexpr int chunk = 1 << 15;
+    juce::AudioBuffer<float> buffer (2, chunk);
+
+    std::vector<std::unique_ptr<ChannelDsp>> dsp;
+    for (const auto& m : mix.tracks)
+    {
+        dsp.push_back (std::make_unique<ChannelDsp>());
+        dsp.back()->prepare (tapeRate);
+        dsp.back()->setSettings (m.settings, true);
+    }
+
+    const bool resample = std::abs (mix.speed - 1.0) > 1.0e-9;
+    for (int64_t start = 0; start < mix.length; start += chunk)
+    {
+        if (abort != nullptr && abort->load())
+            return juce::Result::fail ("Stopped.");
+
+        const int n = (int) std::min<int64_t> (chunk, mix.length - start);
+        buffer.clear();
+        auto* wl = buffer.getWritePointer (0);
+        auto* wr = buffer.getWritePointer (1);
+        for (size_t k = 0; k < mix.tracks.size(); ++k)
+        {
+            const auto& m = mix.tracks[k];
+            const float* left = tape[(size_t) m.index][0];
+            const float* right = m.stereo ? tape[(size_t) m.index][1] : left;
+            auto& d = *dsp[k];
+            for (int i = 0; i < n; ++i)
+            {
+                const auto at = (double) (start + i) * mix.speed;
+                float l = resample ? readHermite (left, at) : left[start + i];
+                float r = resample ? readHermite (right, at) : right[start + i];
+                d.process (l, r);
+                wl[i] += l * m.level * m.gainL;
+                wr[i] += (m.stereo ? r : l) * m.level * m.gainR;
+            }
+        }
+        buffer.applyGain (0, n, mix.master);
+        if (! writer.writeFromAudioSampleBuffer (buffer, 0, n))
+            return juce::Result::fail ("Disk write failed.");
+    }
+    return juce::Result::ok();
 }
 
 //==============================================================================

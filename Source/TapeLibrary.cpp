@@ -47,13 +47,119 @@ TapeLibrary::TapeInfo TapeLibrary::readInfo (const juce::File& folder)
     info.modified = juce::Time ((juce::int64) getOr (json, "modified", info.created.toMilliseconds()));
     info.lengthSeconds = (double) getOr (json, "lengthSeconds", 0.0);
     info.flipped = (bool) getOr (json, "flipped", false);
+    info.stripe = getOr (json, "stripe", juce::String()).toString();
     return info;
 }
 
-juce::Array<TapeLibrary::TapeInfo> TapeLibrary::listTapes() const
+juce::Array<TapeLibrary::TapeInfo> TapeLibrary::listTapes() const    { return listIn (root); }
+
+juce::Array<TapeLibrary::TapeInfo> TapeLibrary::listDrawer (int drawer) const
+{
+    // tapes archived loose in Archive (by the one-drawer version) go in the top drawer
+    if (drawer == 0)
+        for (const auto& t : listIn (archiveFolder()))
+            moveTapeInto (t.folder, drawerFolder (0));
+    return listIn (drawerFolder (drawer));
+}
+
+int TapeLibrary::drawerOf (const juce::File& folder) const
+{
+    for (int d = 0; d < numDrawers; ++d)
+        if (folder.getParentDirectory() == drawerFolder (d))
+            return d;
+    return -1;
+}
+
+juce::StringArray TapeLibrary::drawerLabels() const
+{
+    juce::StringArray labels { "Demos", "Keepers", "Ideas", "Old" };
+    const auto json = juce::JSON::parse (archiveFolder().getChildFile ("drawers.json"));
+    if (auto* list = json["labels"].getArray())
+        for (int d = 0; d < juce::jmin (numDrawers, list->size()); ++d)
+            if (const auto s = (*list)[d].toString().trim(); s.isNotEmpty())
+                labels.set (d, s);
+    return labels;
+}
+
+void TapeLibrary::setDrawerLabel (int drawer, const juce::String& label)
+{
+    auto labels = drawerLabels();
+    labels.set (drawer, label.trim());
+    juce::Array<juce::var> list;
+    for (const auto& l : labels)
+        list.add (l);
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty ("labels", list);
+    archiveFolder().createDirectory();
+    archiveFolder().getChildFile ("drawers.json").replaceWithText (toJson (juce::var (obj)));
+}
+
+juce::Result TapeLibrary::moveTapeInto (const juce::File& folder, const juce::File& dir)
+{
+    if (! folder.getChildFile (jsonName).existsAsFile())
+        return juce::Result::fail ("That isn't a tape folder.");
+    if (! dir.createDirectory())
+        return juce::Result::fail ("Couldn't create " + dir.getFullPathName());
+
+    auto dest = dir.getChildFile (folder.getFileName());
+    if (dest.exists())
+        dest = dir.getNonexistentChildFile (folder.getFileName(), {}, false);
+    return folder.moveFileTo (dest) ? juce::Result::ok()
+                                    : juce::Result::fail ("Couldn't move " + folder.getFullPathName());
+}
+
+juce::String TapeLibrary::audioToken (TapeEngine& e, int track) const
+{
+    if (! e.trackHasAudio (track))
+        return "empty";
+    if (e.track (track).audioGeneration.load() != savedGenerations[(size_t) track])
+        return "unsaved";
+    const auto f = trackFile (loaded, track);
+    if (! f.existsAsFile())
+        return "unsaved";
+    return f.getFileName() + "@" + juce::String (f.getLastModificationTime().toMilliseconds()) + "#" + juce::String (f.getSize());
+}
+
+juce::String TapeLibrary::masterFingerprint (const juce::File& folder)
+{
+    if (! masterFile (folder).existsAsFile())
+        return {};
+    return juce::JSON::parse (folder.getChildFile ("master.json"))["fingerprint"].toString();
+}
+
+void TapeLibrary::setMasterFingerprint (const juce::File& folder, const juce::String& fingerprint)
+{
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty ("fingerprint", fingerprint);
+    folder.getChildFile ("master.json").replaceWithText (toJson (juce::var (obj)));
+}
+
+juce::Result TapeLibrary::archiveTape (const juce::File& folder, int drawer)
+{
+    if (folder == loaded)
+        return juce::Result::fail ("The tape in the machine can't be archived.");
+    if (! juce::isPositiveAndBelow (drawer, numDrawers))
+        return juce::Result::fail ("There's no such drawer.");
+    if (folder.getParentDirectory() == drawerFolder (drawer))
+        return juce::Result::ok();   // already there
+    if (folder.getParentDirectory() != root && drawerOf (folder) < 0)
+        return juce::Result::fail ("That tape isn't in the rack.");
+    return moveTapeInto (folder, drawerFolder (drawer));
+}
+
+juce::Result TapeLibrary::restoreTape (const juce::File& folder)
+{
+    if (drawerOf (folder) < 0)
+        return juce::Result::fail ("That tape isn't in the archive.");
+    return moveTapeInto (folder, root);
+}
+
+juce::Array<TapeLibrary::TapeInfo> TapeLibrary::listIn (const juce::File& dir)
 {
     juce::Array<TapeInfo> tapes;
-    for (const auto& entry : juce::RangedDirectoryIterator (root, false, "*", juce::File::findDirectories))
+    if (! dir.isDirectory())
+        return tapes;
+    for (const auto& entry : juce::RangedDirectoryIterator (dir, false, "*", juce::File::findDirectories))
         if (entry.getFile().getChildFile (jsonName).existsAsFile())
             tapes.add (readInfo (entry.getFile()));
 
@@ -128,6 +234,31 @@ juce::Result TapeLibrary::renameTape (const juce::File& folder, const juce::Stri
     return juce::Result::fail ("That tape's info file is missing or damaged.");
 }
 
+// The label stripe is just a look: it is written straight to tape.json, and kept in the
+// loaded tape's copy so the next save doesn't drop it.
+juce::Result TapeLibrary::setStripe (const juce::File& folder, const juce::String& stripeHex)
+{
+    if (folder == loaded)
+        if (auto* obj = loadedJson.getDynamicObject())
+            obj->setProperty ("stripe", stripeHex);
+
+    auto json = readJson (folder);
+    if (auto* obj = json.getDynamicObject())
+    {
+        obj->setProperty ("stripe", stripeHex);
+        if (! folder.getChildFile (jsonName).replaceWithText (toJson (json)))
+            return juce::Result::fail ("Couldn't write " + folder.getFullPathName());
+        if (folder == loaded && savedSettingsJson.isNotEmpty())
+            if (auto saved = juce::JSON::parse (savedSettingsJson); auto* so = saved.getDynamicObject())
+            {
+                so->setProperty ("stripe", stripeHex);   // already on disk: not an unsaved change
+                savedSettingsJson = toJson (saved);
+            }
+        return juce::Result::ok();
+    }
+    return juce::Result::fail ("That tape's info file is missing or damaged.");
+}
+
 juce::File TapeLibrary::duplicateTape (const juce::File& folder)
 {
     const auto now = juce::Time::getCurrentTime();
@@ -161,6 +292,8 @@ juce::var TapeLibrary::buildSettings (TapeEngine& e, const UiState& ui) const
     auto* obj = new juce::DynamicObject();
     obj->setProperty ("name", loadedJson["name"]);
     obj->setProperty ("created", loadedJson["created"]);
+    if (loadedJson.hasProperty ("stripe"))
+        obj->setProperty ("stripe", loadedJson["stripe"]);
     obj->setProperty ("lengthSeconds", e.getRecordedSeconds());
     obj->setProperty ("varispeed", e.getVarispeed());
     obj->setProperty ("position", e.getPositionSamples());

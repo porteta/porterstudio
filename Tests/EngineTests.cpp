@@ -1,5 +1,6 @@
 #include <functional>
 // Headless checks for the tape engine: drives the audio callback directly.
+#include "../Source/MasterRenderer.h"
 #include "../Source/TapeEngine.h"
 #include "../Source/TapeLibrary.h"
 #include "../Source/TapeOverview.h"
@@ -101,6 +102,27 @@ namespace
         for (size_t i = a + 1; i < b; ++i)
             if (x[i - 1] < 0.0f && x[i] >= 0.0f) { if (first < 0) first = (int) i; last = (int) i; ++crossings; }
         return crossings > 1 ? (crossings - 1) * fs / (last - first) : 0.0;
+    }
+
+    // exported stem files, without the master mix
+    juce::Array<juce::File> stemFilesIn (const juce::File& folder)
+    {
+        auto files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        files.removeIf ([] (const juce::File& f) { return f.getFileName().endsWith (" - Master.wav"); });
+        return files;
+    }
+
+    juce::AudioBuffer<float> readMasterIn (const juce::File& folder)
+    {
+        const auto files = folder.findChildFiles (juce::File::findFiles, false, "* - Master.wav");
+        if (files.size() != 1)
+            return {};
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (files[0]));
+        juce::AudioBuffer<float> b ((int) reader->numChannels, (int) reader->lengthInSamples);
+        reader->read (&b, 0, b.getNumSamples(), 0, true, true);
+        return b;
     }
 
     bool check (const char* name, double got, double want, double tol)
@@ -1325,7 +1347,7 @@ int main()
         auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ps-stem-test");
         folder.deleteRecursively();
         const auto result = e.exportStems (folder, false);
-        auto files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        auto files = stemFilesIn (folder);
         ok &= check ("stems: exported", result.wasOk() && files.size() == 1 ? 1.0 : 0.0, 1.0, 0.0);
         if (files.size() == 1)
         {
@@ -1339,12 +1361,66 @@ int main()
             ok &= check ("stems: low cut and fader level applied", b.getMagnitude (0, 24000, 24000), 0.25 * std::pow (10.0, cutDb / 20.0) * 0.5, 0.003);
             ok &= check ("stems: (the low cut really cut)", cutDb, -12.0, 2.0);
             ok &= check ("stems: pan applied", b.getMagnitude (1, 24000, 24000), 0.0, 1.0e-4);
+
+            // the master is always there: the mix as heard, i.e. the post-fader stems times MASTER
+            const auto m = readMasterIn (folder);
+            ok &= check ("master: exported, stereo, as long as the stems",
+                         m.getNumChannels() == 2 && m.getNumSamples() == b.getNumSamples() ? 1.0 : 0.0, 1.0, 0.0);
+            if (m.getNumChannels() == 2 && m.getNumSamples() == b.getNumSamples())
+            {
+                float worst = 0.0f;
+                for (int i = 0; i < b.getNumSamples(); ++i)
+                    worst = std::max (worst, std::abs (m.getSample (0, i) - b.getSample (0, i) * e.masterLevel.load()));
+                ok &= check ("master: the mix at the MASTER level (worst off)", worst, 0.0, 1.0e-5);
+            }
         }
+        folder.deleteRecursively();
+
+        // the background master renderer writes the same mix to master.wav, plus its fingerprint
+        {
+            auto tapeFolder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ps-master-test");
+            tapeFolder.deleteRecursively();
+            tapeFolder.createDirectory();
+            MasterRenderer renderer (e);
+            renderer.start (tapeFolder, e.snapshotMix (false), "fp-1");
+            for (int i = 0; i < 500 && renderer.isRendering(); ++i)
+                juce::Thread::sleep (10);
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (TapeLibrary::masterFile (tapeFolder)));
+            ok &= check ("master.wav: rendered in the background", reader != nullptr ? 1.0 : 0.0, 1.0, 0.0);
+            if (reader != nullptr)
+            {
+                juce::AudioBuffer<float> m (2, (int) reader->lengthInSamples);
+                reader->read (&m, 0, m.getNumSamples(), 0, true, true);
+                ok &= check ("master.wav: peak as the mix (left)", m.getMagnitude (0, 24000, 24000),
+                             0.25 * std::pow (10.0, cutDb / 20.0) * 0.5 * e.masterLevel.load(), 0.003);
+            }
+            ok &= check ("master.wav: fingerprint saved",
+                         TapeLibrary::masterFingerprint (tapeFolder) == "fp-1" ? 1.0 : 0.0, 1.0, 0.0);
+
+            // stopped part way: the old master and fingerprint stay
+            renderer.start (tapeFolder, e.snapshotMix (false), "fp-2");
+            renderer.cancelAndWait();
+            ok &= check ("master.wav: a stopped render leaves the last one",
+                         TapeLibrary::masterFingerprint (tapeFolder) == "fp-1" || TapeLibrary::masterFingerprint (tapeFolder) == "fp-2"
+                             ? 1.0 : 0.0, 1.0, 0.0);
+            ok &= check ("master.wav: no temporaries left",
+                         (double) tapeFolder.findChildFiles (juce::File::findFiles, false, "*").size(), 2.0, 0.0);
+            tapeFolder.deleteRecursively();
+        }
+
+        // a muted track is left out of the master (but still gets its stem)
+        e.track (0).muted = true;
+        e.exportStems (folder, false);
+        ok &= check ("master: muted track left out", readMasterIn (folder).getMagnitude (0, 0, (int) fs), 0.0, 1.0e-6);
+        ok &= check ("master: muted track still has a stem", stemFilesIn (folder).size(), 1.0, 0.0);
+        e.track (0).muted = false;
         folder.deleteRecursively();
 
         // pre-fader: through the strip, but no fader or pan, and a mono track stays mono
         const auto pre = e.exportStems (folder, false, {}, TapeEngine::StemTap::preFader);
-        files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        files = stemFilesIn (folder);
         ok &= check ("stems pre-fader: exported", pre.wasOk() && files.size() == 1 ? 1.0 : 0.0, 1.0, 0.0);
         if (files.size() == 1)
         {
@@ -1369,7 +1445,7 @@ int main()
         s2.track (0).pan = -1.0f;
         s2.track (0).level = 0.3f;
         s2.exportStems (folder, false, {}, TapeEngine::StemTap::preFader);
-        files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        files = stemFilesIn (folder);
         if (files.size() == 1)
         {
             juce::AudioFormatManager fm;
@@ -1386,7 +1462,7 @@ int main()
 
         // raw: exactly as recorded, strip skipped, mono stays mono
         e.exportStems (folder, false, {}, TapeEngine::StemTap::raw);
-        files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
+        files = stemFilesIn (folder);
         if (files.size() == 1)
         {
             juce::AudioFormatManager fm;

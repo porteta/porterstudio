@@ -1934,9 +1934,48 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
     rack.onLoad      = [this] (const juce::File& f) { switchToTape (f); };
     rack.onNew       = [this] { newTape(); };
     rack.onRename    = [this] (const juce::File& f) { renameTape (f); };
+    rack.onStripe    = [this] (const juce::File& f, const juce::String& hex)
+    {
+        const auto result = library.setStripe (f, hex);
+        if (result.failed())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't change the stripe", result.getErrorMessage());
+        refreshRack();
+    };
     rack.onDuplicate = [this] (const juce::File& f) { duplicateTape (f); };
     rack.onDelete    = [this] (const juce::File& f) { deleteTape (f); };
+    rack.onArchive   = [this] (const juce::File& f, int drawer) { archiveTape (f, drawer); };
+    rack.drawerLabels = [this] { return library.drawerLabels(); };
+    auto restore = [this] (const juce::File& f)
+    {
+        const auto result = library.restoreTape (f);
+        if (result.failed())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't take it out", result.getErrorMessage());
+        refreshRack();
+    };
+    rack.onRestore   = restore;
+    rack.onToggleCabinet = [this] { showCabinet (! cabinetOpen); };
     addAndMakeVisible (rack);
+
+    // the archive cabinet slides out to the right of the rack, over the panel
+    cabinet.onFile    = [this] (const juce::File& f, int drawer) { archiveTape (f, drawer); };
+    cabinet.onRestore = restore;
+    cabinet.onDelete  = [this] (const juce::File& f) { deleteTape (f); };
+    cabinet.onRenameDrawer = [this] (int drawer)
+    {
+        askForName ("Rename drawer", library.drawerLabels()[drawer], [this, drawer] (const juce::String& name)
+        {
+            library.setDrawerLabel (drawer, name);
+            refreshRack();
+        }, "Drawer label:");
+    };
+    if (isMainUi)
+    {
+        cabinetOpen = settingsFile->getBoolValue ("archiveOpen", false);
+        cabinet.openDrawer (settingsFile->getIntValue ("archiveDrawer", -1), false);
+        cabinet.onDrawerOpened = [this] (int drawer) { settingsFile->setValue ("archiveDrawer", drawer); };
+    }
+    addAndMakeVisible (cabinet);
+    rack.setCabinetOpen (cabinetOpen);
 
     for (int i = 0; i < TapeEngine::numTracks; ++i)
         addAndMakeVisible (strips.add (new ChannelStrip (engine, uiState, i)));
@@ -2107,6 +2146,21 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
         deviceManager.addChangeListener (this);
         deviceManager.addAudioCallback (&engine);
         updateInputNames();
+
+        // start watching for interfaces: seed the history with what was asked for at launch (even
+        // if it isn't plugged in, so it's switched to when it is)
+        wantedInputs = inputs;
+        currentDeviceKey = deviceKey (deviceManager.getAudioDeviceSetup());
+        if (deviceHistory().isEmpty())
+        {
+            if (savedDevice != nullptr)
+                putDeviceFirst (savedDevice->getStringAttribute ("audioOutputDeviceName") + "|"
+                                + savedDevice->getStringAttribute ("audioInputDeviceName"));
+            else
+                putDeviceFirst (currentDeviceKey);
+        }
+        deviceWatchArmed = true;
+        switchToPreferredDevice();
     });
 
     startTimerHz (30);
@@ -2114,6 +2168,7 @@ MainComponent::MainComponent (bool startAudio) : isMainUi (startAudio)
 
 MainComponent::~MainComponent()
 {
+    masterRenderer.cancelAndWait();   // a half-made master is thrown away; the last whole one stays
     if (isMainUi)
     {
         engine.stop();
@@ -2130,6 +2185,109 @@ MainComponent::~MainComponent()
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     updateInputNames();
+    watchDevices();
+}
+
+//==============================================================================
+juce::String MainComponent::deviceKey (const juce::AudioDeviceManager::AudioDeviceSetup& setup)
+{
+    return setup.outputDeviceName + "|" + setup.inputDeviceName;
+}
+
+juce::StringArray MainComponent::deviceHistory() const
+{
+    if (settingsFile == nullptr)
+        return {};
+    auto list = juce::StringArray::fromLines (settingsFile->getValue ("interfaceHistory"));
+    list.removeEmptyStrings();
+    return list;
+}
+
+void MainComponent::putDeviceFirst (const juce::String& key)
+{
+    if (settingsFile == nullptr || key == "|")
+        return;
+    auto list = deviceHistory();
+    list.removeString (key);
+    list.insert (0, key);
+    while (list.size() > 8)
+        list.remove (list.size() - 1);
+    settingsFile->setValue ("interfaceHistory", list.joinIntoString ("\n"));
+    settingsFile->saveIfNeeded();
+}
+
+bool MainComponent::deviceAvailable (const juce::String& key) const
+{
+    auto* type = deviceManager.getCurrentDeviceTypeObject();
+    if (type == nullptr)
+        return false;
+    const auto out = key.upToFirstOccurrenceOf ("|", false, false), in = key.fromFirstOccurrenceOf ("|", false, false);
+    if (out.isEmpty() && in.isEmpty())
+        return false;
+    return (out.isEmpty() || type->getDeviceNames (false).contains (out))
+        && (in.isEmpty() || type->getDeviceNames (true).contains (in));
+}
+
+void MainComponent::watchDevices()
+{
+    if (! deviceWatchArmed)
+        return;
+
+    const auto key = deviceKey (deviceManager.getAudioDeviceSetup());
+    if (key != currentDeviceKey)
+    {
+        // A change you made (in Settings), or our own switch back, goes to the top of the list.
+        // Falling back because the interface in use was unplugged doesn't.
+        const bool fellBack = currentDeviceKey.isNotEmpty() && ! deviceAvailable (currentDeviceKey) && ! autoSwitching;
+        if (! fellBack)
+            putDeviceFirst (key);
+        currentDeviceKey = key;
+    }
+    autoSwitching = false;
+
+    // keep each interface's own setup (rate, buffer, channels) to bring back with it
+    if (key == deviceHistory()[0])
+        if (auto xml = deviceManager.createStateXml())
+            settingsFile->setValue ("audioSetup " + key, xml.get());
+
+    switchToPreferredDevice();
+}
+
+void MainComponent::switchToPreferredDevice()
+{
+    for (const auto& key : deviceHistory())
+    {
+        if (! deviceAvailable (key))
+            continue;
+        if (key == currentDeviceKey)
+            return;   // already on the best one plugged in
+        if (key == lastSwitchAttempt)
+            return;   // tried it and it didn't open; wait until something else changes
+
+        if (engine.isRecordEngaged())
+        {
+            switchPending = true;   // never in the middle of a take: try again once the tape stops
+            return;
+        }
+        switchPending = false;
+        lastSwitchAttempt = key;
+        autoSwitching = true;
+        if (auto xml = settingsFile->getXmlValue ("audioSetup " + key))
+        {
+            deviceManager.initialise (wantedInputs, 2, xml.get(), true);
+        }
+        else
+        {
+            auto setup = deviceManager.getAudioDeviceSetup();
+            setup.outputDeviceName = key.upToFirstOccurrenceOf ("|", false, false);
+            setup.inputDeviceName = key.fromFirstOccurrenceOf ("|", false, false);
+            setup.useDefaultInputChannels = setup.useDefaultOutputChannels = true;
+            deviceManager.setAudioDeviceSetup (setup, true);
+        }
+        if (deviceKey (deviceManager.getAudioDeviceSetup()) == key)
+            lastSwitchAttempt = {};
+        return;
+    }
 }
 
 void MainComponent::updateInputNames()
@@ -2449,6 +2607,8 @@ void MainComponent::showShortcuts()
             { "1 - 8", "arm a track" },
             { "[  ]", "rewind / fast-forward" },
             { "Z, Home", "return to zero" },
+            { "Cmd-R", "rename the current tape" },
+            { "0", "jump to zero instantly" },
             { "I  O", "loop in / out here (snapped)" },
             { "Opt-I  Opt-O", "loop in / out, not snapped" },
             { "L", "loop on / off" },
@@ -2506,7 +2666,7 @@ void MainComponent::exportStems()
         void resized() override
         {
             auto r = getLocalBounds().reduced (18, 16);
-            intro.setBounds (r.removeFromTop (40));
+            intro.setBounds (r.removeFromTop (58));
             r.removeFromTop (8);
             auto row = r.removeFromTop (28);
             tapLabel.setBounds (row.removeFromLeft (56));
@@ -2520,7 +2680,8 @@ void MainComponent::exportStems()
         }
     };
     auto* content = new Content();
-    content->intro.setText ("Every recorded track is exported as its own WAV file, ready to drop into a DAW.",
+    content->intro.setText ("Every recorded track is exported as its own WAV file, ready to drop into a DAW, "
+                            "along with a Master file: the whole mix as you hear it now.",
                             juce::dontSendNotification);
     content->intro.setFont (juce::FontOptions (14.0f));
     content->intro.setJustificationType (juce::Justification::topLeft);
@@ -2555,7 +2716,7 @@ void MainComponent::exportStems()
     for (juce::Component* c : { (juce::Component*) &content->intro, (juce::Component*) &content->tapLabel, (juce::Component*) &content->tap,
                                 (juce::Component*) &content->atPitch, (juce::Component*) &content->exportButton, (juce::Component*) &content->cancel })
         content->addAndMakeVisible (c);
-    content->setSize (420, 200);
+    content->setSize (420, 218);
 
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (content);
@@ -2590,8 +2751,64 @@ void MainComponent::chooseStemFolder (bool atPitch, TapeEngine::StemTap tap)
     });
 }
 
+// Keeps the loaded tape's master.wav in step with the mix. Every half second: if the mix
+// (audio, mixer, pitch) differs from the one the master was made from, and nothing has changed
+// for 5 s, and the tape is stopped with its audio saved, render a new one in the background.
+// Any change, or starting the tape, stops a render under way; it starts again later.
+void MainComponent::updateMaster()
+{
+    const auto folder = library.getLoadedTape();
+    if (folder == juce::File() || ! folder.isDirectory())
+        return;
+
+    auto mix = engine.snapshotMix (true);   // as heard, at the PITCH setting
+    juce::String fp = mix.fingerprint;
+    bool audioSaved = true;
+    for (const auto& t : mix.tracks)
+    {
+        const auto token = library.audioToken (engine, t.index);
+        audioSaved = audioSaved && token != "unsaved";
+        fp << " | audio " << t.index << " " << token;
+    }
+
+    const bool quiet = engine.isFullyStopped() && ! flipPending;
+    if (masterRenderer.isRendering()
+        && (! quiet || fp != masterRenderer.renderingFingerprint() || folder != masterRenderer.renderingFolder()))
+        masterRenderer.cancel();
+
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (fp != masterSeenFp)
+    {
+        masterSeenFp = fp;
+        masterChangedAt = now;
+    }
+
+    if (! quiet || ! audioSaved || masterRenderer.isRendering() || now - masterChangedAt < 5000.0 || fp == masterDoneFp)
+        return;
+    if (TapeLibrary::masterFingerprint (folder) == fp)
+    {
+        masterDoneFp = fp;   // already made
+        return;
+    }
+    if (fp == masterStartedFp && now - masterStartedAt < 60000.0)
+        return;              // that one failed just now: don't churn
+
+    masterStartedFp = fp;
+    masterStartedAt = now;
+    masterRenderer.start (folder, std::move (mix), fp);
+}
+
 void MainComponent::timerCallback()
 {
+    if (switchPending && ! engine.isRecordEngaged())
+        switchToPreferredDevice();
+
+    if (isMainUi && ++masterTicks >= 15)
+    {
+        masterTicks = 0;
+        updateMaster();
+    }
+
     // Autosave every couple of seconds while the tape is stopped. Cheap when nothing changed.
     if (isMainUi && ++autosaveTicks >= 60)
     {
@@ -2658,6 +2875,12 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         if (engine.getMode() == TapeEngine::Mode::playing) engine.stop(); else engine.play();
         return true;
     }
+    if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'R' || c == 'r' || c == 'R'))
+    {
+        if (library.getLoadedTape().exists())
+            renameTape (library.getLoadedTape());
+        return true;
+    }
     if (c == 'r' || c == 'R')                    { engine.toggleRecord(); return true; }
     if (key == juce::KeyPress::homeKey || c == 'z') { engine.returnToZero(); return true; }
     // panel looks: Cmd-[ / Cmd-] step through them, Cmd-1..4 pick one (in the Settings menu's order)
@@ -2700,6 +2923,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (c == 's' || c == 'S')                    { engine.soundOnSound = ! engine.soundOnSound.load(); return true; }
     if (c == 'v' || c == 'V')                    { requestFlip(); return true; }
     if (c == 'e' || c == 'E')                    { showTapeEditor(); return true; }
+    if (c == '0')                                // jump straight to the zero point, no winding
+    {
+        if (engine.getMode() == TapeEngine::Mode::rewind || engine.getMode() == TapeEngine::Mode::fastForward)
+            engine.stop();
+        engine.locateTo (engine.getZeroSamples());
+        return true;
+    }
     if (c >= '1' && c < '1' + TapeEngine::numTracks)
     {
         auto& tr = engine.track (c - '1');
@@ -2769,6 +2999,15 @@ void MainComponent::setLoopPointHere (bool isIn, bool freely)
 void MainComponent::refreshRack()
 {
     rack.setTapes (library.listTapes(), library.getLoadedTape());
+    std::array<juce::Array<TapeLibrary::TapeInfo>, TapeLibrary::numDrawers> drawerContents;
+    int archivedCount = 0;
+    for (int d = 0; d < TapeLibrary::numDrawers; ++d)
+    {
+        drawerContents[(size_t) d] = library.listDrawer (d);
+        archivedCount += drawerContents[(size_t) d].size();
+    }
+    cabinet.setContents (drawerContents, library.drawerLabels());
+    rack.setArchiveCount (archivedCount);
     rack.setLoadedDirty (isMainUi && library.needsSave (engine, uiState));
 
     if (auto* window = findParentComponentOfClass<juce::DocumentWindow>())
@@ -2788,7 +3027,7 @@ void MainComponent::parentHierarchyChanged()
 void MainComponent::openInitialTape()
 {
     const juce::File last (settingsFile->getValue ("lastTape"));
-    if (last.isDirectory() && last.isAChildOf (library.getRoot()))
+    if (last.isDirectory() && last.getParentDirectory() == library.getRoot())   // not one in the archive
     {
         loadTape (last);
         return;
@@ -2811,6 +3050,8 @@ void MainComponent::saveTape()
 
 void MainComponent::loadTape (const juce::File& folder)
 {
+    masterRenderer.cancelAndWait();   // it reads the tape being replaced
+    masterSeenFp = masterDoneFp = masterStartedFp = {};
     const auto result = library.load (engine, folder, uiState);
     if (result.failed())
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
@@ -2855,9 +3096,9 @@ void MainComponent::syncUiFromEngine()
 }
 
 void MainComponent::askForName (const juce::String& title, const juce::String& initial,
-                                std::function<void (const juce::String&)> onOk)
+                                std::function<void (const juce::String&)> onOk, const juce::String& prompt)
 {
-    auto* w = new juce::AlertWindow (title, "Tape name:", juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new juce::AlertWindow (title, prompt, juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("name", initial);
     w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -2870,6 +3111,21 @@ void MainComponent::askForName (const juce::String& title, const juce::String& i
         if (result == 1 && name.isNotEmpty())
             onOk (name);
     }), true);
+
+    // Opened from a click (a double-click on a tape, a menu item), the main window can keep
+    // the keyboard once the mouse is let go, so the name shows selected but typing goes
+    // nowhere. Once the click is over, make the dialog's window key and focus the field.
+    juce::Component::SafePointer<juce::AlertWindow> safe (w);
+    auto focusField = [safe]
+    {
+        if (safe == nullptr)
+            return;
+        safe->toFront (true);
+        if (auto* editor = safe->getTextEditor ("name"))
+            editor->grabKeyboardFocus();
+    };
+    juce::MessageManager::callAsync (focusField);
+    juce::Timer::callAfterDelay (150, focusField);
 }
 
 void MainComponent::newTape()
@@ -2894,8 +3150,76 @@ void MainComponent::renameTape (const juce::File& folder)
     });
 }
 
+juce::Rectangle<int> MainComponent::cabinetBounds (bool open) const
+{
+    return { rack.getRight(), 0, open ? ArchiveCabinet::fullWidth : 0, getHeight() };
+}
+
+void MainComponent::showCabinet (bool open)
+{
+    cabinetAutoOpened = false;
+    if (open == cabinetOpen)
+        return;
+    cabinetOpen = open;
+    rack.setCabinetOpen (open);
+    if (isMainUi)
+        settingsFile->setValue ("archiveOpen", open);
+    juce::Desktop::getInstance().getAnimator().animateComponent (&cabinet, cabinetBounds (open), 1.0f, 200, false, 0.4, 0.0);
+}
+
+// Dragging a tape out of the rack opens the cabinet so it can be dropped in; it shuts again
+// afterwards if it was shut before.
+void MainComponent::dragOperationStarted (const juce::DragAndDropTarget::SourceDetails& d)
+{
+    if (d.description.toString().startsWith ("tape:") && ! cabinetOpen)
+    {
+        showCabinet (true);
+        cabinetAutoOpened = true;
+    }
+}
+
+void MainComponent::dragOperationEnded (const juce::DragAndDropTarget::SourceDetails&)
+{
+    if (! cabinetAutoOpened)
+        return;
+    cabinetAutoOpened = false;
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::Timer::callAfterDelay (700, [safe]   // long enough to see the tape land
+    {
+        if (safe != nullptr && safe->cabinetOpen && ! safe->isDragAndDropActive())
+            safe->showCabinet (false);
+    });
+}
+
+// Into a drawer of the archive cabinet (from the rack or another drawer). The tape in the machine goes too: the next tape (or a fresh one)
+// is loaded in its place first, once the tape has stopped.
+void MainComponent::archiveTape (const juce::File& folder, int drawer)
+{
+    masterRenderer.cancelAndWait();
+    if (folder == library.getLoadedTape())
+    {
+        if (! engine.isFullyStopped())
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Stop the tape first",
+                                                    "Stop the tape before archiving the one in the machine.");
+            return;
+        }
+        saveTape();
+        juce::File next;
+        for (const auto& t : library.listTapes())
+            if (t.folder != folder) { next = t.folder; break; }
+        loadTape (next.exists() ? next : library.createTape ("Tape 1"));
+    }
+
+    const auto result = library.archiveTape (folder, drawer);
+    if (result.failed())
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't archive", result.getErrorMessage());
+    refreshRack();
+}
+
 void MainComponent::duplicateTape (const juce::File& folder)
 {
+    masterRenderer.cancelAndWait();
     if (folder == library.getLoadedTape())
     {
         if (! engine.isFullyStopped())
@@ -2927,6 +3251,7 @@ void MainComponent::deleteTape (const juce::File& folder)
             const bool wasLoaded = folder == library.getLoadedTape();
             if (wasLoaded)
                 engine.stop();
+            masterRenderer.cancelAndWait();
 
             const auto r = library.deleteTape (folder);
             if (r.failed())
@@ -3163,6 +3488,10 @@ void MainComponent::resized()
 {
     auto r = getLocalBounds();
     rack.setBounds (r.removeFromLeft (250));
+    if (! juce::Desktop::getInstance().getAnimator().isAnimating (&cabinet))
+        cabinet.setBounds (cabinetBounds (cabinetOpen));
+    if (getIndexOfChildComponent (&cabinet) != getNumChildComponents() - 1)
+        cabinet.toFront (false);   // over the panel (everything else is added after it)
 
     // export, settings and the shortcuts key live at the foot of the rack
     rack.setFooterHeight (82);

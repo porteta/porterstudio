@@ -217,6 +217,33 @@ public:
     juce::Result exportStems (const juce::File& folder, bool applyVarispeed, const juce::StringArray& trackNames = {},
                               StemTap tap = StemTap::postFader);
 
+    // The mix as it sounds right now, frozen: what a master is rendered from. Every audible track
+    // with audio (mute and solo as set) through its strip at its fader level and pan, times MASTER,
+    // without the click. Take it on the message thread; render it anywhere. The fingerprint
+    // changes whenever the mixer, pitch or length would change the master; it doesn't cover the
+    // audio itself (see TapeLibrary::audioToken).
+    struct MixSnapshot
+    {
+        struct Track
+        {
+            int index = 0;
+            bool stereo = false;
+            float level = 1.0f, gainL = 1.0f, gainR = 1.0f;
+            ChannelSettings settings;
+        };
+        std::vector<Track> tracks;
+        float master = 1.0f;
+        double speed = 1.0;
+        int64_t length = 0;          // output samples
+        juce::String fingerprint;
+    };
+    MixSnapshot snapshotMix (bool applyVarispeed) const;
+
+    // Writes the snapshot as stereo through the writer. Reads the tape without locking (its
+    // buffers never move), so a render made while the audio changes is wrong but harmless: the
+    // fingerprint tells. Set abort to stop early (the result then fails).
+    juce::Result renderMix (const MixSnapshot&, juce::AudioFormatWriter&, const std::atomic<bool>* abort = nullptr) const;
+
     // AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
                                            float* const* outputChannelData, int numOutputChannels,

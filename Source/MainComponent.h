@@ -3,6 +3,8 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "TapeEngine.h"
 #include "TapeRack.h"
+#include "ArchiveCabinet.h"
+#include "MasterRenderer.h"
 #include "TapeOverview.h"
 #include "TapeEditing.h"
 #include <cmath>
@@ -325,6 +327,7 @@ class TapeEditorWindow;
 
 
 class MainComponent : public juce::Component,
+                      public juce::DragAndDropContainer,
                       private juce::Timer,
                       private juce::ChangeListener
 {
@@ -342,6 +345,18 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void updateInputNames();
+
+    // Interfaces you've chosen, newest first ("output|input"), each with its own setup saved. When
+    // one that ranks above the device in use is plugged in, the app switches back to it.
+    void watchDevices();
+    void switchToPreferredDevice();
+    bool deviceAvailable (const juce::String& key) const;
+    juce::StringArray deviceHistory() const;
+    void putDeviceFirst (const juce::String& key);
+    static juce::String deviceKey (const juce::AudioDeviceManager::AudioDeviceSetup&);
+    juce::String currentDeviceKey, lastSwitchAttempt;
+    bool deviceWatchArmed = false, autoSwitching = false, switchPending = false;
+    int wantedInputs = 0;
     void loadInputOverrides();   // for the current interface
     void saveInputOverrides();
     void showSettings();       // panel look, monitoring, the interface and its per-input corrections
@@ -365,10 +380,15 @@ private:
     void renameTape (const juce::File& folder);
     void duplicateTape (const juce::File& folder);
     void deleteTape (const juce::File& folder);
+    void archiveTape (const juce::File& folder, int drawer);
+    void showCabinet (bool open);
+    juce::Rectangle<int> cabinetBounds (bool open) const;
+    void dragOperationStarted (const juce::DragAndDropTarget::SourceDetails&) override;
+    void dragOperationEnded (const juce::DragAndDropTarget::SourceDetails&) override;
     void refreshRack();
     void syncUiFromEngine();
     void askForName (const juce::String& title, const juce::String& initial,
-                     std::function<void (const juce::String&)> onOk);
+                     std::function<void (const juce::String&)> onOk, const juce::String& prompt = "Tape name:");
 
     const bool isMainUi;
     juce::AudioDeviceManager deviceManager;
@@ -377,7 +397,16 @@ private:
     TapeLibrary library;
     TapeLibrary::UiState uiState;
     TapeRack rack;
+    ArchiveCabinet cabinet;
+    bool cabinetOpen = false, cabinetAutoOpened = false;
     int autosaveTicks = 0;
+
+    // master.wav: re-rendered in the background once the mix has been left alone
+    MasterRenderer masterRenderer { engine };
+    juce::String masterSeenFp, masterDoneFp, masterStartedFp;
+    double masterChangedAt = 0.0, masterStartedAt = 0.0;
+    int masterTicks = 0;
+    void updateMaster();
 
     juce::OwnedArray<ChannelStrip> strips;
     MasterStrip master { engine };
